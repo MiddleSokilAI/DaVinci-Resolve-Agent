@@ -11,6 +11,7 @@ $script:DispatchStarted = $false
 $script:ExpectedProcess = $null
 $script:ExpectedSha256 = ''
 $script:RestoredMinimized = $false
+$script:RestoreForeground = $null
 $script:WindowCandidates = @()
 $script:WindowCandidatesTruncated = $false
 
@@ -140,10 +141,33 @@ public static class BootstrapNative {
     [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle, out uint id);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll", SetLastError=true)] private static extern bool ShowWindowAsync(IntPtr window,int command);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr window);
     [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint source,uint target,bool attach);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    private static void CheckOwner(IntPtr window,uint expectedProcess) {
+        uint owner; GetWindowThreadProcessId(window,out owner);
+        if(window==IntPtr.Zero || owner!=expectedProcess)
+            throw new InvalidOperationException("BSUI_WINDOW_IDENTITY_CHANGED");
+    }
+    public static string WindowCaption(IntPtr window,uint expectedProcess) {
+        CheckOwner(window,expectedProcess);
+        var text=new StringBuilder(512);
+        GetWindowText(window,text,text.Capacity);
+        CheckOwner(window,expectedProcess);
+        return text.ToString();
+    }
+    public static void RestoreBackground(IntPtr window,uint expectedProcess) {
+        CheckOwner(window,expectedProcess);
+        if(!IsWindowVisible(window) || !IsIconic(window))
+            throw new InvalidOperationException("BSUI_WINDOW_STATE_CHANGED");
+        // SW_SHOWNOACTIVATE. Never use SW_RESTORE or a focus/input API here.
+        if(!ShowWindowAsync(window,4))
+            throw new InvalidOperationException("BSUI_WINDOW_RESTORE_FAILED");
+    }
     public static IntPtr[] WindowHandles(uint expectedProcess) {
         var handles=new List<IntPtr>(); int visited=0; int owned=0; bool limit=false;
         WindowCallback callback=delegate(IntPtr window,IntPtr data) {
@@ -346,6 +370,20 @@ function Get-BootstrapWindowState($Main) {
     }
 }
 
+function Get-BootstrapNativeCaption([long]$Handle,[long]$ProcessId) {
+    return [BootstrapNative]::WindowCaption([IntPtr]::new($Handle),[uint32]$ProcessId)
+}
+
+function Get-BootstrapWindowTitle($Window,[long]$ProcessId) {
+    $caption=Get-BootstrapNativeCaption ([long]$Window.Current.NativeWindowHandle) $ProcessId
+    $uia=[string]$Window.Current.Name
+    # Qt exposes only "Resolve" through UIA while minimized. The native caption
+    # is a routing hint on this bound HWND, never native project identity proof.
+    if ($caption -cne $uia -and ($uia -cnotin @('','Resolve','DaVinci Resolve') -or
+        $null -eq (Get-BootstrapProjectHint $caption))) { Fail-Bootstrap 'WINDOW_TITLE_AMBIGUOUS' }
+    return $caption
+}
+
 function Test-BootstrapModal($Main,[long]$ProcessId) {
     if (-not $Main.Current.IsEnabled) { return $true }
     $condition=[System.Windows.Automation.PropertyCondition]::new(
@@ -393,7 +431,7 @@ function Get-BootstrapInspection {
     $result.window_candidates_truncated=[bool]$script:WindowCandidatesTruncated
     if ($null -eq $main) { $result.state='window_unavailable'; return $result }
     $token.window_handle=[long]$main.Current.NativeWindowHandle
-    $token.window_title=[string]$main.Current.Name
+    $token.window_title=Get-BootstrapWindowTitle $main $token.pid
     $token.window_state=Get-BootstrapWindowState $main
     $token.project_name_hint=Get-BootstrapProjectHint $token.window_title
     if (Test-BootstrapModal $main $token.pid) { $result.state='modal_blocked'; return $result }
@@ -411,7 +449,7 @@ function Assert-BootstrapContext {
             [StringComparison]::OrdinalIgnoreCase)) { Fail-Bootstrap 'PROCESS_CHANGED' }
     $main=Get-BootstrapMain $token.pid
     if ($null -eq $main -or [long]$main.Current.NativeWindowHandle -ne $script:ExpectedProcess.window_handle -or
-        $main.Current.Name -cne $script:ExpectedProcess.window_title) { Fail-Bootstrap 'PROJECT_WINDOW_CHANGED' }
+        (Get-BootstrapWindowTitle $main $token.pid) -cne $script:ExpectedProcess.window_title) { Fail-Bootstrap 'PROJECT_WINDOW_CHANGED' }
     if (Test-BootstrapModal $main $token.pid) { Fail-Bootstrap 'MODAL_BLOCKED' }
     return $main
 }
@@ -420,6 +458,41 @@ function Assert-BootstrapForeground {
     [uint32]$foregroundProcess=0
     [void][BootstrapNative]::GetWindowThreadProcessId([BootstrapNative]::GetForegroundWindow(),[ref]$foregroundProcess)
     if ($foregroundProcess -ne $script:ExpectedProcess.pid) { Fail-Bootstrap 'FOCUS_LOST' }
+}
+
+function Get-BootstrapForegroundHandle {
+    return [long][BootstrapNative]::GetForegroundWindow()
+}
+
+function Assert-BootstrapRestoreForeground {
+    if ((Get-BootstrapForegroundHandle) -ne $script:RestoreForeground) {
+        Fail-Bootstrap 'BACKGROUND_FOCUS_CHANGED'
+    }
+}
+
+function Start-BootstrapBackgroundRestore {
+    $main=Assert-BootstrapContext
+    Assert-BootstrapRestoreForeground
+    [BootstrapNative]::RestoreBackground([IntPtr]::new($main.Current.NativeWindowHandle),
+        [uint32]$script:ExpectedProcess.pid)
+}
+
+function Restore-BootstrapBackgroundWindow {
+    $script:RestoreForeground=Get-BootstrapForegroundHandle
+    if ($script:RestoreForeground -le 0) { Fail-Bootstrap 'BACKGROUND_FOREGROUND_UNAVAILABLE' }
+    $null=Get-BootstrapScriptHash
+    Start-BootstrapBackgroundRestore
+    $deadline=[DateTime]::UtcNow.AddSeconds(5)
+    do {
+        Assert-BootstrapRestoreForeground
+        $main=Assert-BootstrapContext
+        if ((Get-BootstrapWindowState $main) -cne 'minimized') {
+            $script:RestoredMinimized=$true
+            return $main
+        }
+        Start-Sleep -Milliseconds 50
+    } while ([DateTime]::UtcNow -lt $deadline)
+    Fail-Bootstrap 'WINDOW_RESTORE_FAILED'
 }
 
 function Activate-BootstrapWindow {
@@ -584,6 +657,8 @@ function Get-BootstrapMarkerAction($Item) {
 
 function Invoke-BootstrapManagedMarker($Request) {
     $script:BackgroundOnly=($null -ne $Request.PSObject.Properties['background_only'])
+    $script:RestoredMinimized=$false
+    $script:RestoreForeground=$null
     $script:ExpectedProcess=$Request.expected_process
     $script:ExpectedSha256=$Request.expected_sha256
     $main=Assert-BootstrapContext
@@ -591,16 +666,18 @@ function Invoke-BootstrapManagedMarker($Request) {
     $state=Get-BootstrapWindowState $main
     if ($state -cne $script:ExpectedProcess.window_state) { Fail-Bootstrap 'WINDOW_STATE_CHANGED' }
     if ($state -ceq 'minimized') {
-        if ($script:BackgroundOnly) { Fail-Bootstrap 'BACKGROUND_WINDOW_MINIMIZED' }
-        $pattern=$null
-        if (-not $main.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern,[ref]$pattern)) {
-            Fail-Bootstrap 'WINDOW_RESTORE_UNAVAILABLE'
+        if ($script:BackgroundOnly) { $main=Restore-BootstrapBackgroundWindow }
+        else {
+            $pattern=$null
+            if (-not $main.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern,[ref]$pattern)) {
+                Fail-Bootstrap 'WINDOW_RESTORE_UNAVAILABLE'
+            }
+            $pattern.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
+            $script:RestoredMinimized=$true
+            Start-Sleep -Milliseconds 200
+            $main=Assert-BootstrapContext
+            if ((Get-BootstrapWindowState $main) -ceq 'minimized') { Fail-Bootstrap 'WINDOW_RESTORE_FAILED' }
         }
-        $pattern.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
-        $script:RestoredMinimized=$true
-        Start-Sleep -Milliseconds 200
-        $main=Assert-BootstrapContext
-        if ((Get-BootstrapWindowState $main) -ceq 'minimized') { Fail-Bootstrap 'WINDOW_RESTORE_FAILED' }
     }
     if ($main.Current.IsOffscreen) { Fail-Bootstrap 'WINDOW_OFFSCREEN' }
     if (!$script:BackgroundOnly) { Activate-BootstrapWindow }
@@ -619,20 +696,27 @@ function Invoke-BootstrapManagedMarker($Request) {
     $null=Assert-BootstrapContext
     if (!$script:BackgroundOnly) { Assert-BootstrapForeground }
     $null=Get-BootstrapScriptHash
+    if ($null -ne $script:RestoreForeground) { Assert-BootstrapRestoreForeground }
     # No retry after this boundary, even when Invoke blocks or throws. A native
     # round trip, not this driver response, determines whether startup succeeded.
     $script:DispatchStarted=$true
     $invoke.Invoke()
+    if ($null -ne $script:RestoreForeground) { Assert-BootstrapRestoreForeground }
     $menuPath+=,'Resolve Agent Marker'
     $process=@{}
     foreach ($property in $script:ExpectedProcess.PSObject.Properties) { $process[$property.Name]=$property.Value }
-    if ($script:RestoredMinimized) { $process.window_state='normal' }
-    return @{
+    if ($script:RestoredMinimized) { $process.window_state=Get-BootstrapWindowState $main }
+    $result=@{
         ok=$true; operation='invoke_managed_marker'; backend='windows_bootstrap';
         state='dispatch_requested'; eligible=$true; process=$process;
         project_state='unverified'; native_connection_verified=$false; dispatch_started=$true;
         script_sha256=$hash; menu_path=@($menuPath); minimized_restored=[bool]$script:RestoredMinimized
     }
+    if ($null -ne $script:RestoreForeground) {
+        $result.foreground_before=[long]$script:RestoreForeground
+        $result.foreground_after=Get-BootstrapForegroundHandle
+    }
+    return $result
 }
 
 try {

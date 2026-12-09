@@ -213,8 +213,12 @@ def with_initial(
     return initial
 
 
-def test_complete_startup_is_once_only_and_proof_is_native(setup: Any) -> None:
+@pytest.mark.parametrize("window_state", ["normal", "minimized"])
+def test_complete_startup_is_once_only_and_proof_is_native(
+    setup: Any, window_state: str,
+) -> None:
     profile, adapter, native, installs, _ = setup
+    adapter.process["window_state"] = window_state
     supervisor = watcher(setup)
     assert supervisor.tick()["phase"] == "connected"
     active = read_active(profile)
@@ -457,10 +461,12 @@ def test_consumed_initial_runtime_is_not_adopted(setup: Any) -> None:
     assert adapter.invocations == native.calls == installs == []
 
 
+@pytest.mark.parametrize("window_state", ["normal", "minimized"])
 def test_uncertain_dispatch_is_never_reinvoked_even_after_watcher_restart(
-    setup: Any,
+    setup: Any, window_state: str,
 ) -> None:
     profile, adapter, native, _, now = setup
+    adapter.process["window_state"] = window_state
     adapter.failure = BootstrapFailure(uncertain=True)
     native.error = RuntimeError("no native response")
     supervisor = watcher(setup)

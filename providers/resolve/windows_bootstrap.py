@@ -308,16 +308,15 @@ class WindowsBootstrapAdapter:
 
         A timeout or malformed response is uncertain: the supervisor must inspect
         native evidence instead of invoking again. This method does not retry.
-        Background mode forbids forced focus, window restoration and input
-        synthesis. Fixed ExpandCollapse/MSAA menu actions may activate Resolve
-        through its own accessibility provider.
+        Background mode forbids forced focus and input synthesis. A minimized
+        window is restored once without activation; foreground evidence is
+        checked throughout restoration and dispatch. Fixed accessibility menu
+        actions may otherwise activate Resolve through its own provider.
         """
         self._available()
         process = _validate_process(process, eligible=True)
         if type(background_only) is not bool:
             raise ValueError("background_only must be boolean.")
-        if background_only and process["window_state"] == "minimized":
-            raise WindowsBootstrapError("BACKGROUND_WINDOW_MINIMIZED")
         try:
             digest = _managed_script_hash(root)
         except WindowsBootstrapError:
@@ -417,11 +416,18 @@ class WindowsBootstrapAdapter:
     def _validate_response(result: dict[str, Any], payload: dict[str, Any]) -> None:
         """Check the exact evidence schema and keep UI separate from native state."""
         dispatch = payload["operation"] == "invoke_managed_marker"
+        background_restore = (
+            dispatch
+            and payload.get("background_only") is True
+            and payload["expected_process"]["window_state"] == "minimized"
+        )
         expected_fields = _COMMON_FIELDS | (
             {"script_sha256", "menu_path", "minimized_restored"}
             if dispatch
             else {"window_candidates", "window_candidates_truncated"}
         )
+        if background_restore:
+            expected_fields |= {"foreground_before", "foreground_after"}
         if (
             set(result) != expected_fields
             or result["operation"] != payload["operation"]
@@ -451,12 +457,25 @@ class WindowsBootstrapAdapter:
                     ["Workspace", "Scripts", "Resolve Agent Marker"],
                 )
                 or type(result["minimized_restored"]) is not bool
-                or payload.get("background_only")
-                and result["minimized_restored"]
                 or result["minimized_restored"]
                 != (expected["window_state"] == "minimized")
+                or process["window_state"]
+                not in (
+                    {"normal", "maximized"}
+                    if expected["window_state"] == "minimized"
+                    else {expected["window_state"]}
+                )
             ):
                 raise ValueError("Dispatch identity changed.")
+            if background_restore and (
+                any(
+                    type(result[key]) is not int
+                    or not 0 < result[key] <= 0x7FFFFFFFFFFFFFFF
+                    for key in ("foreground_before", "foreground_after")
+                )
+                or result["foreground_before"] != result["foreground_after"]
+            ):
+                raise ValueError("Background restore foreground changed.")
         else:
             candidates = result["window_candidates"]
             if (
