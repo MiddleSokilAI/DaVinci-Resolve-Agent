@@ -36,6 +36,7 @@ public sealed class BootstrapQtMarkerAction : IDisposable {
     private IntPtr module, hook, window;
     private uint process, thread;
     private ulong ticks, foreground, nonce;
+    private uint timeout;
     private FileStream pinned, pinnedWorker;
     private Prepare prepare;
     private Status status;
@@ -59,9 +60,11 @@ public sealed class BootstrapQtMarkerAction : IDisposable {
     }
 
     public BootstrapQtMarkerAction(string asset, string expectedHash, string expectedWorkerHash, long hwnd,
-        uint pid, ulong creation, ulong foregroundWindow) {
+        uint pid, ulong creation, ulong foregroundWindow, uint timeoutMilliseconds=10000) {
         if(IntPtr.Size!=8 || hwnd==0 || pid==0 || creation==0 || foregroundWindow==0)
             throw Failure("BACKGROUND_QT_UNAVAILABLE");
+        if(timeoutMilliseconds<200 || timeoutMilliseconds>10000) throw Failure("QT_BOOTSTRAP_INVALID_TIMEOUT");
+        timeout=timeoutMilliseconds;
         window=new IntPtr(hwnd); process=pid; ticks=creation; foreground=foregroundWindow;
         uint owner; thread=GetWindowThreadProcessId(window,out owner);
         if(thread==0 || owner!=pid) throw Failure("PROCESS_CHANGED");
@@ -121,6 +124,7 @@ public sealed class BootstrapQtMarkerAction : IDisposable {
             case 16: return "BACKGROUND_QT_UI_CHANGED";
             case 17: return "BACKGROUND_FOCUS_CHANGED";
             case 18: return "BACKGROUND_ACTIVATION_GUARD_UNAVAILABLE";
+            case 20: return "QT_BOOTSTRAP_CLEANUP_FAILED";
             default: return "QT_BOOTSTRAP_NATIVE_FAILED";
         }
     }
@@ -144,7 +148,7 @@ public sealed class BootstrapQtMarkerAction : IDisposable {
             DispatchStarted=true;
             UIntPtr result;
             IntPtr sent=SendMessageTimeout(window,message,new UIntPtr(nonce),
-                new IntPtr(unchecked((long)~nonce)),2|0x20,10000,out result);
+                new IntPtr(unchecked((long)~nonce)),2|0x20,timeout,out result);
             if(sent==IntPtr.Zero) throw Failure("QT_BOOTSTRAP_DISPATCH_UNCERTAIN");
             int didDispatch, didBlock;
             int reply=status(nonce,out didDispatch,out didBlock);

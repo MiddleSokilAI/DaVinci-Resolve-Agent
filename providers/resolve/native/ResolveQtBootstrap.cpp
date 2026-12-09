@@ -33,7 +33,9 @@ LONG runWorker() {
         InterlockedExchange(&dispatched,result.dispatched);
         InterlockedExchange(&blocked,result.blocked);
     }
-    FreeLibrary(worker);
+    // A failed CBT unhook is already inactive/pass-through. Keep its callback
+    // module mapped until process exit rather than freeing a live address.
+    if (code != -FocusGuardCleanup) FreeLibrary(worker);
     return code;
 }
 }

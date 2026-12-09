@@ -6,7 +6,8 @@
 #endif
 constexpr int Prepared = 1, Running = 2, Completed = 3;
 enum Failure { Identity = 10, QtUnavailable, Modal, MenuUnavailable, Ambiguous,
-               MenuLimit, UnexpectedUi, ForegroundChanged, FocusGuard, NativeFault };
+               MenuLimit, UnexpectedUi, ForegroundChanged, FocusGuard, NativeFault,
+               FocusGuardCleanup };
 struct NativeRequest {
     DWORD schema, process, thread, reserved;
     ULONGLONG window, creation, foreground, nonce;

@@ -18,6 +18,7 @@ namespace {
 NativeRequest context{};
 LONG didDispatch = 0, blocked = 0;
 thread_local bool inhibitEnabled = false;
+thread_local bool cleanupFailed = false;
 LRESULT CALLBACK inhibitActivation(int code, WPARAM wp, LPARAM lp) {
     // This hook exists only inside the synchronous fixed Qt call on its GUI
     // thread. It neither hooks nor consumes mouse/keyboard messages. Other apps
@@ -39,7 +40,7 @@ public:
     }
     ~ActivationScope() {
         inhibitEnabled = false;
-        if (hook) UnhookWindowsHookEx(hook);
+        if (hook && !UnhookWindowsHookEx(hook)) cleanupFailed = true;
     }
     ActivationScope(const ActivationScope&) = delete;
     ActivationScope& operator=(const ActivationScope&) = delete;
@@ -129,11 +130,12 @@ extern "C" __declspec(dllexport) LONG ResolveAgentInvokeQtMarker(
         request->reserved || !nativeIdentity(*request) ||
         GetCurrentProcessId() != request->process || GetCurrentThreadId() != request->thread)
         return -Identity;
-    context = *request; didDispatch = 0; blocked = 0;
+    context = *request; didDispatch = 0; blocked = 0; cleanupFailed = false;
     LONG result = Completed;
     try { invokeMarker(); }
     catch (Failure error) { result = -static_cast<LONG>(error); }
     catch (...) { result = -NativeFault; }
+    if (cleanupFailed) result = -FocusGuardCleanup;
     output->dispatched = didDispatch; output->blocked = blocked;
     return result;
 }
