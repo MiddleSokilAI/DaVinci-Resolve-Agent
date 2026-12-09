@@ -34,6 +34,35 @@ from providers.resolve.preset_envelope import HEADER
 PROJECT = {"id": "native-project", "name": "Existing project"}
 
 
+@pytest.mark.parametrize("defect", [None, "pending", "unknown", "fingerprint"])
+def test_rotation_audits_terminal_history_past_128_without_dispatch(
+    setup: Any, defect: str | None,
+) -> None:
+    from test_startup_receipt_history import history_receipts
+
+    profile, adapter, native, installs, _ = setup
+    root = with_initial(setup)
+    profile = Profile.load(profile.path)
+    paths = history_receipts(root)
+    if defect is not None:
+        value = json.loads(paths[-1].read_text())
+        if defect == "fingerprint":
+            value["fingerprint"] = "invalid"
+        else:
+            value["status"] = defect
+        paths[-1].write_text(json.dumps(value), encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in paths}
+    supervisor = Supervisor(profile, adapter=adapter, client_factory=native.client)
+    with operation_lock(profile):
+        if defect is None:
+            assert supervisor._audit_rotation() == [root]
+        else:
+            with pytest.raises(SupervisorError, match="PREVIOUS_"):
+                supervisor._audit_rotation()
+    assert {p.name: p.read_bytes() for p in paths} == before
+    assert adapter.invocations == native.calls == installs == []
+
+
 class BootstrapFailure(RuntimeError):
     def __init__(self, *, uncertain: bool) -> None:
         super().__init__("synthetic bootstrap failure")

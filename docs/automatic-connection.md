@@ -107,6 +107,14 @@ An already open project can still be connected without reopening it.
 
 ## Capability evidence and validation
 
+Historical native receipts are inspected up to the same 1024-entry hard bound
+used by the strict project-open audit. Accumulating more than 128 completed or
+definitely rejected operations does not by itself require recovery. Every
+receipt still passes the coordinator's terminal-outcome validation; pending,
+unknown, malformed, linked or oversized evidence remains blocked. Exceeding the
+hard bound also refuses further work. The audit does not delete or rewrite
+receipts, dispatch native work or establish a live connection.
+
 `video_agent_capabilities(verify_connection=true)` reports fresh native
 availability across both catalogues. SDK bindings are observed from actual
 objects, cached by product/version, and combined with the existing per-operation
