@@ -216,12 +216,35 @@ class SDKWorker:
         return True
 
     def process(self, path: Path) -> None:
-        command = bridge.validate_command(json.loads(path.read_text(encoding="utf-8")))
+        # Windows can briefly deny reads after atomic queue publication. Retry
+        # only this pre-dispatch read, never validation or a native operation.
+        for attempt in range(3):
+            try:
+                payload = path.read_text(encoding="utf-8")
+                break
+            except PermissionError:
+                if attempt == 2:
+                    raise
+                time.sleep(0.05)
+        command = bridge.validate_command(json.loads(payload))
         with ExitStack() as gate:
             retry = None
+            if command["action"] == "import_xml_timeline":
+                gate.enter_context(
+                    wait_operation(self.profile, self.profile.startup_timeout_seconds)
+                )
+                from providers.resolve.xml_import_recovery import (
+                    recover_verified_xml_import,
+                )
+
+                recover_verified_xml_import(self.profile, command)
+                if self._replay_import(path, command):
+                    return
+                gate.close()
             if command["action"] == "import_media":
-                gate.enter_context(wait_operation(
-                    self.profile, self.profile.startup_timeout_seconds))
+                gate.enter_context(
+                    wait_operation(self.profile, self.profile.startup_timeout_seconds)
+                )
                 retry = prepare_import_retry(self.profile, command)
                 if retry is None:
                     if self._replay_import(path, command):

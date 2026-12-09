@@ -3,7 +3,7 @@
 [![Windows CI](https://img.shields.io/github/actions/workflow/status/Seiger/DaVinci-Resolve-Agent/windows-ci.yml?branch=main&label=Windows%20CI)](https://github.com/Seiger/DaVinci-Resolve-Agent/actions/workflows/windows-ci.yml?query=branch%3Amain)
 [![Python 3.10–3.12](https://img.shields.io/badge/Python-3.10%E2%80%933.12-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)](#compatibility)
-[![MCP tools: 157](https://img.shields.io/badge/MCP_tools-157-5865F2)](#key-features)
+[![MCP tools: 160](https://img.shields.io/badge/MCP_tools-160-5865F2)](#key-features)
 ![Made in Ukraine](https://img.shields.io/badge/made_in-Ukraine-ffd700.svg?labelColor=0057b7)
 
 **AI video editing agent and MCP server for DaVinci Resolve Free on Windows.**
@@ -21,7 +21,7 @@ The local Python/Lua bridge supports the Free edition without a Studio license.
 
 - **DaVinci Resolve Free support:** a Windows host runs Python while an internal
   Lua bridge reaches the active Resolve project.
-- **157 MCP tools:** one catalogue combines editing workflows, local analysis
+- **160 MCP tools:** one catalogue combines editing workflows, local analysis
   and Free-bridge tools. Runtime capability checks report what is available.
 - **Project and timeline editing:** inspect projects, import approved media,
   create or duplicate timelines, and apply supported clip adjustments.
@@ -37,7 +37,7 @@ The local Python/Lua bridge supports the Free edition without a Studio license.
   bridge and selects the available Python SDK or Lua transport. Uncertain writes
   stop for recovery rather than being replayed through another transport.
 
-The **157-tool catalogue is not a guarantee that every operation works in every
+The **160-tool catalogue is not a guarantee that every operation works in every
 Resolve installation**. Use `video_agent_capabilities` to check current workflow
 support. Studio-only features remain Studio-only; experimental paths and live
 verification gaps are documented below.
@@ -148,7 +148,7 @@ independent clients or conversations without shared memory.
 Стандартний MCP-режим тепер автоматичний (`--backend auto`): агент запускає
 Resolve за потреби, підключає керований міст і сам вибирає доступний Python SDK
 або Lua. Запускати скрипт вручну чи обирати протокол перед кожною роботою не потрібно.
-Єдиний каталог містить 157 інструментів, включно з основними workflow та
+Єдиний каталог містить 160 інструментів, включно з основними workflow та
 можливостями Free-мосту. [Автоматичне підключення та його межі](docs/automatic-connection.md).
 
 Фактичну доступність workflow перевіряйте через

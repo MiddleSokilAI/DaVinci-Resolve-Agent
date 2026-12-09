@@ -12,6 +12,7 @@ from agent.contracts import validate_contract
 REPOSITORY_ROOT = Path(__file__).parents[2]
 EXAMPLES_ROOT = REPOSITORY_ROOT / "contracts" / "examples"
 WRITE_ACTIONS = {
+    "import_xml_timeline",
     "close_project",
     "create_project",
     "import_media",

@@ -43,6 +43,11 @@ class _RuntimeMediaPolicy:
     def __init__(self, runtime: Path) -> None:
         self.runtime = runtime
 
+    @property
+    def allowed_roots(self) -> tuple[Path, ...]:
+        return MediaPolicy.from_local_config(runtime_root=self.runtime).allowed_roots
+
+
     def prepare_import(self, paths: list[str]) -> list[str]:
         policy = MediaPolicy.from_local_config(runtime_root=self.runtime)
         return policy.prepare_import(paths)
@@ -476,10 +481,14 @@ class AutomaticServer(MCPServer[Any]):
             or name.startswith("resolve_lua_")
             or name.startswith("resolve_")
             and not name.startswith("resolve_free_")
-        ) and name != "resolve_verify_render_output"
+        ) and name not in {
+            "resolve_verify_render_output", "resolve_preview_xml_timeline",
+            "resolve_inspect_xml_timeline_import",
+        }
         import_key = arguments.get("idempotency_key")
         known_import = False
-        if (name == "resolve_import_media" and isinstance(import_key, str)
+        if (name in {"resolve_import_media", "resolve_import_xml_timeline"}
+                and isinstance(import_key, str)
                 and import_key):
             owner = self.profile.state_directory / "sdk-write-owners" / (
                 hashlib.sha256(import_key.encode()).hexdigest() + ".json")

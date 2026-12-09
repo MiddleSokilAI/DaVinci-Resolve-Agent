@@ -1392,6 +1392,108 @@ class AgentApplication:
             self._validated_timeout(timeout_seconds)
         )
 
+    def resolve_preview_xml_timeline(
+        self, xml_path: str, name: str, media_roots: list[str]
+    ) -> dict[str, Any]:
+        """Review XML, resolve local sources and return an immutable intent hash."""
+        from providers.resolve.xml_timeline import preview
+
+        policy = (
+            MediaPolicy.from_local_config()
+            if self._media_policy is None
+            else self._media_policy
+        )
+        roots = getattr(policy, "allowed_roots", ())
+        if not roots:
+            raise ValueError("XML preview requires a resolved media scope.")
+        return preview(xml_path, name, media_roots, roots)
+
+
+    def resolve_import_xml_timeline(
+        self,
+        xml_path: str,
+        name: str,
+        media_roots: list[str],
+        plan_hash: str,
+        expected_project_id: str,
+        idempotency_key: str,
+        *,
+        confirm_import: bool,
+        timeout_seconds: float = 300,
+    ) -> dict[str, Any]:
+        """Import exactly the previewed XML to a new timeline, never an old one."""
+        if (
+            confirm_import is not True
+            or not idempotency_key.strip()
+            or not expected_project_id
+        ):
+            raise ValueError(
+                "XML import requires confirmation, project ID and original key."
+            )
+        policy = (
+            MediaPolicy.from_local_config()
+            if self._media_policy is None
+            else self._media_policy
+        )
+        policy.prepare_import([xml_path])
+        method = getattr(self._resolve, "import_xml_timeline", None)
+        if not callable(method):
+            raise ValueError("XML import is not available on this provider.")
+        result = method(
+            dict(
+                xml_path=xml_path,
+                name=name,
+                media_roots=media_roots,
+                plan_hash=plan_hash,
+                expected_project_id=expected_project_id,
+            ),
+            idempotency_key=idempotency_key,
+            timeout_seconds=self._validated_timeout(timeout_seconds),
+        )
+        if not isinstance(result, dict):
+            raise ValueError("Invalid XML import response.")
+        return result
+
+
+    def resolve_inspect_xml_timeline_import(
+        self, idempotency_key: str
+    ) -> dict[str, Any]:
+        """Inspect retained import state without dispatch, UI or an automatic retry."""
+        import hashlib
+
+        from agent.paths import runtime_directory
+        from providers.resolve.render_process_recovery import _read
+        from providers.resolve.xml_timeline import fail
+
+        layout = getattr(getattr(self._resolve, "_client", None), "_layout", None)
+        root = runtime_directory() if layout is None else layout.root
+        path = (
+            root
+            / "state/xml-imports"
+            / (hashlib.sha256(idempotency_key.encode()).hexdigest() + ".json")
+        )
+        if not path.exists():
+            return {"state": "not_found", "native_verified": False}
+        if path.is_symlink() or path.stat().st_size > 8_000_000:
+            fail("XML_JOURNAL_INVALID", "Import journal is not safe to read.")
+        value = _read(path)
+        return {
+            "state": value["phase"],
+            "command_id": value["command_id"],
+            "timeline_id": value.get("timeline_id"),
+            "project_id": value["project_id"],
+            "backup_path": value["backup_path"],
+            "result": value.get("result"),
+            "error": value.get("error"),
+            "native_verified": False,
+            "evidence": "historical_host_journal",
+            "recovery": (
+                "Keep the original key; an uncertain native write must be "
+                "acknowledged and read back before any further write."
+            ),
+        }
+
+
     def resolve_import_media(
         self,
         paths: list[str],

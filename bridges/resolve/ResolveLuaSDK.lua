@@ -74,6 +74,7 @@ return function(api, root, session, decode_json, policy, read_request, project_c
         Project={{'GetName'},{'GetUniqueId'},{'GetTimelineCount'},
             {'GetCurrentTimeline'},{'GetMediaPool'},{'GetSetting'}},
         Timeline={{'GetName'},{'GetUniqueId'},{'GetStartFrame'},{'GetEndFrame'},
+            {'GetMarkers'},{'GetTrackSubType','audio',1},
             {'GetTrackCount','video'},{'GetTrackCount','audio'},{'GetTrackCount','subtitle'},
             {'GetSetting'}},
         TimelineItem={{'GetName'},{'GetUniqueId'},{'GetStart'},{'GetEnd'},{'GetDuration'},

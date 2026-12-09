@@ -73,6 +73,6 @@ def test_support_guidance_reaches_mcp_client_without_native_dispatch(
             names = {tool.name for tool in tools.tools}
             assert not any(name == "star" or "github" in name for name in names)
             if backend == "auto":
-                assert len(names) == 157
+                assert len(names) == 160
 
     asyncio.run(scenario())

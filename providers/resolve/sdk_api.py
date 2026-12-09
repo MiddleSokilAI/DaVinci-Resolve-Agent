@@ -6,6 +6,15 @@ Source evaluation, process launch, networking and project deletion are absent.
 
 SDK_METHODS = frozenset(
     [
+        "GetProperties",
+        "SetProperties",
+        "GetSettings",
+        "SetSettings",
+        "SetSetting",
+        "GetTrackSubType",
+        "DeleteTrack",
+        "SetStartTimecode",
+        "GetMarkers",
         "AddMarker",
         "AddRenderJob",
         "AddTrack",
@@ -111,6 +120,20 @@ SDK_MUTATIONS = frozenset(
 SDK_INVALIDATES = SDK_MUTATIONS | {"OpenPage"}
 
 SDK_WRITE_METHODS: dict[str, tuple[str, ...]] = {
+    "import_xml_timeline": (
+        "ImportMedia",
+        "CreateEmptyTimeline",
+        "SetSettings",
+        "SetSetting",
+        "SetStartTimecode",
+        "DeleteTrack",
+        "AddTrack",
+        "AppendToTimeline",
+        "SetProperty",
+        "SetProperties",
+        "SetClipEnabled",
+        "AddMarker",
+    ),
     "close_project": ("CloseProject",),
     "create_project": ("CreateProject", "SetProperty"),
     "import_media": ("ImportMedia",),
