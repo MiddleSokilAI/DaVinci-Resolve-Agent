@@ -18,6 +18,7 @@ from typing import Any
 from providers.resolve.lua_editing import atomic_json, bounded_text
 from providers.resolve.lua_transport import LuaSnapshotClient
 from providers.resolve.marker_supervisor import (
+    BACKGROUND_BOOTSTRAP_REFUSALS,
     OperationBusy,
     Profile,
     Supervisor,
@@ -584,6 +585,15 @@ class ProjectCreateService:
         assert active is not None
         if _token(active["process"]) != _token(process):
             raise ProjectCreateError("ORIGINAL_PROCESS_CHANGED", uncertain=True)
+        if (
+            active["phase"] == "recovery_required"
+            and active.get("last_error") in BACKGROUND_BOOTSTRAP_REFUSALS
+        ):
+            raise ProjectCreateError(
+                "PROJECT_BRIDGE_BOOTSTRAP_FAILED", uncertain=True,
+                cause_code=active["last_error"],
+                bridge_dispatch_uncertain=active["dispatch_started"],
+            )
         root = Path(active["runtime"])
         with MarkerLeaseKeeper(root):
             if not active["dispatch_started"]:
@@ -610,7 +620,12 @@ class ProjectCreateService:
                             root / "stopped.json",
                         )
                     )
-                    if error.uncertain is False and not native_start_observed:
+                    if error.code in BACKGROUND_BOOTSTRAP_REFUSALS:
+                        active.update(
+                            phase="recovery_required",
+                            dispatch_started=error.uncertain or native_start_observed,
+                        )
+                    elif error.uncertain is False and not native_start_observed:
                         # This attempt definitely did not invoke the bridge.
                         # Keep the original Create receipt/generation; only its
                         # bridge startup may resume on the next same-key call.

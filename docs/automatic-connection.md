@@ -56,6 +56,8 @@ Foreground, observer and script-action refusals leave the generation in
 another UI inspection, restore, script dispatch or generation rotation. A
 pre-dispatch refusal records no script dispatch; a failure after dispatch retains
 its uncertain-dispatch flag. Native or editing operations are never resubmitted.
+Project creation observes the same fence: a same-key replay keeps its original
+Create receipt and native generation without retrying a refused bridge startup.
 
 Qt may report the generic UIA name `Resolve` for a minimized editor. Inspection
 reads the native caption on the same process-owned HWND to recover its project

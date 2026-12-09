@@ -267,6 +267,33 @@ def test_bootstrap_error_preserves_cause_and_original_creation(
     assert f.calls == before
 
 
+@pytest.mark.parametrize("uncertain", [False, True])
+@pytest.mark.parametrize("code", [
+    "BACKGROUND_FOCUS_CHANGED", "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE",
+])
+def test_background_refusal_keeps_original_creation_without_bootstrap_retry(
+    tmp_path: Path, uncertain: bool, code: str,
+) -> None:
+    f = Fixture(tmp_path)
+    f.bootstrap_error = WindowsBootstrapError(code, uncertain=uncertain)
+    with pytest.raises(ProjectCreateError) as failure:
+        f.create()
+    assert failure.value.cause_code == code
+    assert failure.value.uncertain is True
+    active = read_active(f.profile)
+    assert active is not None and active["phase"] == "recovery_required"
+    assert active["dispatch_started"] is uncertain
+    before = creation_receipts(f.profile)
+    f.bootstrap_error = None
+    with pytest.raises(ProjectCreateError) as replay:
+        f.create()
+    assert replay.value.cause_code == code
+    assert creation_receipts(f.profile) == before
+    assert read_active(f.profile) == active
+    assert f.calls.count("create") == f.calls.count("bootstrap") == 1
+    assert "get_current_project" not in f.calls
+
+
 def test_bootstrap_unknown_error_keeps_dispatch_owned(tmp_path: Path) -> None:
     f = Fixture(tmp_path)
     f.lost_bootstrap_ack = True
