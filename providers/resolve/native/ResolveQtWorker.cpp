@@ -100,7 +100,12 @@ void prepareMarker() {
     if (QApplication::activeModalWidget() || QApplication::activePopupWidget())
         throw Modal;
     QWidget* main = QWidget::find(static_cast<WId>(context.window));
-    if (!main || !main->windowTitle().startsWith(QStringLiteral("DaVinci Resolve - ")))
+    WCHAR caption[1024];
+    int captionLength = GetWindowTextW(reinterpret_cast<HWND>(context.window), caption, 1024);
+    // Preserve the authoritative Win32 caption fallback: Qt accessibility and
+    // QWidget titles can remain generic even for the confirmed editor window.
+    if (!main || captionLength <= 0 || captionLength >= 1023 ||
+        !QString::fromWCharArray(caption, captionLength).startsWith(QStringLiteral("DaVinci Resolve - ")))
         throw Identity;
     const auto bars = main->findChildren<QMenuBar*>();
     if (bars.size() != 1) throw Ambiguous;
