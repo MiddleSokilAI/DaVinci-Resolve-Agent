@@ -29,7 +29,7 @@ public sealed class BootstrapQtMarkerAction : IDisposable {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private delegate bool Prepare(ulong window, uint process, ulong ticks, ulong foreground, ulong nonce);
-    [StructLayout(LayoutKind.Sequential)]
+    [StructLayout(LayoutKind.Sequential, Pack=8)]
     private struct Selection { public int ready, blocked; public ulong menu; public int x, y; }
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int Status(ulong nonce, out Selection selection);
@@ -53,6 +53,7 @@ public sealed class BootstrapQtMarkerAction : IDisposable {
     private static extern int AccessibleObjectFromWindow(IntPtr window, uint id, ref Guid iid,
         [MarshalAs(UnmanagedType.Interface)] out object value);
     public bool DispatchStarted { get; private set; }
+    public int BlockedActivations { get; private set; }
 
     private static Exception Failure(string code) { return new InvalidOperationException("BSUI_"+code); }
     private static string Hash(byte[] bytes) {
@@ -162,6 +163,7 @@ public sealed class BootstrapQtMarkerAction : IDisposable {
             Selection reply;
             int code=status(nonce,out reply);
             if(code!=3) throw Failure(code<=-10 ? NativeCode(code) : "QT_BOOTSTRAP_INVALID_REPLY");
+            BlockedActivations=reply.blocked;
             if(reply.ready!=1 || reply.menu==0) throw Failure("QT_BOOTSTRAP_INVALID_REPLY");
             menuWindow=new IntPtr(unchecked((long)reply.menu));
             uint menuOwner;

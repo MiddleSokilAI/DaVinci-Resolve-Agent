@@ -17,6 +17,7 @@ struct NativeResult {
     ULONGLONG menuWindow;
     LONG x, y;
 };
+static_assert(sizeof(NativeResult) == 24, "Fixed x64 selection ABI");
 static_assert(sizeof(NativeRequest) == 48, "Fixed x64 request ABI");
 inline bool nativeIdentity(const NativeRequest& request) {
     DWORD owner = 0;

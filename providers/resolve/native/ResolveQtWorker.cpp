@@ -106,8 +106,8 @@ void prepareMarker() {
     if (bars.size() != 1) throw Ambiguous;
     ActivationScope activation;
     unchanged();
-    QMenu* workspace = populate(select(bars.first()->actions(), QStringLiteral("Workspace")));
-    QMenu* scripts = populate(select(workspace->actions(), QStringLiteral("Scripts")));
+    QPointer<QMenu> workspace = populate(select(bars.first()->actions(), QStringLiteral("Workspace")));
+    QPointer<QMenu> scripts = populate(select(workspace->actions(), QStringLiteral("Scripts")));
     if (QAction* utility = select(scripts->actions(), QStringLiteral("Utility"), QString(), true))
         scripts = populate(utility);
     QPointer<QAction> script = select(scripts->actions(), QStringLiteral("Resolve Agent Marker"),
@@ -118,8 +118,11 @@ void prepareMarker() {
     // the fixed leaf through MSAA hit-testing and retains the existing guarded
     // asynchronous accessibility invocation. No script runs inside this DLL.
     scripts->ensurePolished();
+    if (!scripts || !script) throw UnexpectedUi;
     scripts->adjustSize();
+    if (!scripts || !script) throw UnexpectedUi;
     HWND menu = reinterpret_cast<HWND>(scripts->winId());
+    if (!scripts || !script) throw UnexpectedUi;
     DWORD owner = 0;
     if (GetWindowThreadProcessId(menu, &owner) != context.thread || owner != context.process)
         throw Identity;
