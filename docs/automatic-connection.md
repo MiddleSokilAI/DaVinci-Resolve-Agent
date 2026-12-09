@@ -32,6 +32,30 @@ reconnection is needed. Existing clients of the canonical filesystem queue can
 use the worker without replacing their cached tool catalogue. Client discovery
 is still necessary to learn newly registered tool names.
 
+When the bound editor is minimized, the enabled automatic Windows bootstrap
+restores it once with `SW_SHOWNOACTIVATE`, without a separate restore approval.
+It does not send mouse/keyboard input or call a foreground/focus API. The driver
+checks the original PID, process start time, executable, HWND, window caption,
+modal state and managed script hash again before dispatch. It captures the
+foreground HWND before restoration and checks it through restoration and script
+dispatch. A changed or unavailable foreground, failed restoration, modal dialog
+or changed process/window refuses further dispatch. Failure after the script
+dispatch boundary remains uncertain and is reconciled from native evidence.
+
+Qt may report the generic UIA name `Resolve` for a minimized editor. Inspection
+reads the native caption on the same process-owned HWND to recover its project
+name hint; conflicting specific UIA/native titles are rejected. Neither caption
+is proof of the native project UUID. Inspection itself never restores a window.
+Normal and maximized placement after restoration are both accepted.
+
+The restore primitive follows Microsoft's
+[`SW_SHOWNOACTIVATE` contract](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow).
+Offline regression tests cover the dispatch guards, and a private owned Win32
+fixture on a private, never switched desktop verifies restoration without
+foreground change. This is not an
+end-to-end acceptance test against a running Resolve; that check remains pending
+for the integrated adapter. The test suite does not restore or modify Resolve.
+
 ## Configuration
 
 Use the installed `davinci-agent-mcp` executable as the stdio command, with no

@@ -184,7 +184,11 @@ def driver(
                 menu_path=["Workspace", "Scripts", "Utility", "Resolve Agent Marker"],
                 minimized_restored=restored,
             )
+            if restored and payload.get("background_only"):
+                result.update(foreground_before=789, foreground_after=789)
         result.update(state.get("changes", {}))
+        for field in state.get("remove_fields", []):
+            result.pop(field, None)
         result = state.get("result", result)
         output = state.get("stdout", json.dumps(result, ensure_ascii=False))
         return subprocess.CompletedProcess(command, state["returncode"], output, "")
@@ -986,21 +990,65 @@ def test_activation_rechecks_context_before_accepting_foreground(changed: bool) 
     }
 
 
-def test_background_dispatch_sends_fixed_mode_without_restore(
+@pytest.mark.parametrize("window_state", ["normal", "minimized"])
+def test_background_dispatch_sends_fixed_mode_with_guarded_restore(
     runtime: tuple[Path, Path],
     driver: tuple[list[dict[str, Any]], dict[str, Any]],
+    window_state: str,
 ) -> None:
     root, _ = runtime
     calls, _ = driver
     adapter = WindowsBootstrapAdapter(enabled=True)
-    adapter.invoke_managed_marker(root, process(), background_only=True)
+    result = adapter.invoke_managed_marker(
+        root, process(window_state=window_state), background_only=True
+    )
     assert json.loads(calls[0]["input"])["background_only"] is True
-    with pytest.raises(WindowsBootstrapError, match="BACKGROUND_WINDOW_MINIMIZED"):
-        adapter.invoke_managed_marker(
-            root,
-            process(window_state="minimized"),
-            background_only=True,
+    assert result["minimized_restored"] is (window_state == "minimized")
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("fault", ["missing", "changed", "bool", "zero", "overflow",
+                                  "still-minimized", "identity"])
+def test_background_restore_requires_exact_foreground_and_restored_window_evidence(
+    runtime: tuple[Path, Path],
+    driver: tuple[list[dict[str, Any]], dict[str, Any]],
+    fault: str,
+) -> None:
+    root, _ = runtime
+    calls, state = driver
+    target = process(window_state="normal")
+    changes: dict[str, Any] = {"foreground_after": {
+        "missing": None, "changed": 999, "bool": True, "zero": 0,
+        "overflow": 0x8000000000000000,
+    }.get(fault, 789)}
+    if fault == "still-minimized":
+        target["window_state"] = "minimized"
+    if fault == "identity":
+        target["pid"] = 999
+    changes["process"] = target
+    state["changes"] = changes
+    if fault == "missing":
+        state["remove_fields"] = ["foreground_after"]
+    with pytest.raises(WindowsBootstrapError, match="UNVERIFIED_RESPONSE") as error:
+        WindowsBootstrapAdapter(enabled=True).invoke_managed_marker(
+            root, process(window_state="minimized"), background_only=True
         )
+    assert error.value.uncertain is True
+    assert len(calls) == 1
+
+
+def test_background_restore_accepts_original_maximized_placement(
+    runtime: tuple[Path, Path],
+    driver: tuple[list[dict[str, Any]], dict[str, Any]],
+) -> None:
+    root, _ = runtime
+    calls, state = driver
+    state["changes"] = {"process": process(window_state="maximized")}
+    result = WindowsBootstrapAdapter(enabled=True).invoke_managed_marker(
+        root, process(window_state="minimized"), background_only=True
+    )
+    assert result["process"]["window_state"] == "maximized"
+    assert result["foreground_before"] == result["foreground_after"] == 789
     assert len(calls) == 1
 
 
