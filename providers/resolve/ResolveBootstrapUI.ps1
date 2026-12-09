@@ -1,4 +1,4 @@
-# Fixed opt-in bootstrap driver. Stdin contains data, never executable source.
+﻿# Fixed opt-in bootstrap driver. Stdin contains data, never executable source.
 # Inspection changes no UI. Invocation opens only our fixed managed Scripts item.
 [CmdletBinding()]
 param()
@@ -706,10 +706,33 @@ function Get-BootstrapMarkerAction($Item) {
 
 function New-BootstrapFocusGuard { return [BootstrapFocusGuard]::new() }
 
+function Get-BootstrapQtAction {
+    if (-not ('BootstrapQtMarkerAction' -as [type])) {
+        Add-Type -ReferencedAssemblies Accessibility -Path (Join-Path $PSScriptRoot 'ResolveQtBootstrap.cs')
+    }
+    $null=Assert-BootstrapContext
+    Assert-BootstrapRestoreForeground
+    $asset=Join-Path $PSScriptRoot 'native/ResolveQtBootstrap.dll'
+    # Pins correspond to the reviewed, source-bound native CI build. Neither
+    # paths nor hashes can be supplied through the MCP request.
+    $hash='95c79ad22df8b80410d6a4abeeba937012a67b45fc11c3a932638282d15de551'
+    $workerHash='9befd6aebf342c7adfe71ddaf946f000d3eb0eb8337c4e42fa05ce0ea9e1268f'
+    $action=[BootstrapQtMarkerAction]::new($asset,$hash,$workerHash,
+        [long]$script:ExpectedProcess.window_handle,[uint32]$script:ExpectedProcess.pid,
+        [uint64]$script:ExpectedProcess.creation_time,[uint64]$script:RestoreForeground)
+    try {
+        $action.PrepareHiddenAction()
+        $null=Assert-BootstrapContext
+        Assert-BootstrapRestoreForeground
+        return $action
+    } catch { $action.Dispose(); throw }
+}
+
 function Get-BootstrapBackgroundAction {
-    # Discovery only: never activate Qt's Workspace/Scripts popups.
+    # Reuse an exposed leaf. Otherwise prepare the same fixed leaf through Qt,
+    # without expanding/showing Workspace, Scripts, Utility or another popup.
     $item=Find-BootstrapMenuItem @('Resolve Agent Marker','Resolve Agent Marker.lua') $true
-    if ($null -eq $item) { Fail-Bootstrap 'BACKGROUND_SCRIPT_ACTION_UNAVAILABLE' }
+    if ($null -eq $item) { return Get-BootstrapQtAction }
     return Get-BootstrapMarkerAction $item
 }
 
@@ -760,14 +783,24 @@ function Invoke-BootstrapManagedMarkerCore($Request) {
             Fail-Bootstrap 'SCRIPT_INVOKE_UNAVAILABLE'
         }
     }
-    $null=Assert-BootstrapContext
-    if (!$script:BackgroundOnly) { Assert-BootstrapForeground }
-    $null=Get-BootstrapScriptHash
-    if ($null -ne $script:RestoreForeground) { Assert-BootstrapRestoreForeground }
-    # No retry after this boundary, even when Invoke blocks or throws. A native
-    # round trip, not this driver response, determines whether startup succeeded.
-    $script:DispatchStarted=$true
-    $invoke.Invoke()
+    try {
+        $null=Assert-BootstrapContext
+        if (!$script:BackgroundOnly) { Assert-BootstrapForeground }
+        $null=Get-BootstrapScriptHash
+        if ($null -ne $script:RestoreForeground) { Assert-BootstrapRestoreForeground }
+        # No retry after this boundary, even when Invoke blocks or throws. A native
+        # round trip, not this driver response, determines whether startup succeeded.
+        $script:DispatchStarted=$true
+        $invoke.Invoke()
+    }
+    catch {
+        if (('BootstrapQtMarkerAction' -as [type]) -and ($invoke -is [BootstrapQtMarkerAction])) {
+            $script:DispatchStarted=$invoke.DispatchStarted
+        }
+        throw
+    } finally {
+        if ($invoke -is [IDisposable]) { $invoke.Dispose() }
+    }
     if ($null -ne $script:RestoreForeground) { Assert-BootstrapRestoreForeground }
     $menuPath+=,'Resolve Agent Marker'
     $process=@{}

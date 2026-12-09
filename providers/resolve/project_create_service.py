@@ -585,6 +585,8 @@ class ProjectCreateService:
         assert active is not None
         if _token(active["process"]) != _token(process):
             raise ProjectCreateError("ORIGINAL_PROCESS_CHANGED", uncertain=True)
+        if active["phase"] == "recovery_required":
+            supervisor.resume_hidden_bootstrap(active, adapter=self.host)
         if (
             active["phase"] == "recovery_required"
             and active.get("last_error") in BACKGROUND_BOOTSTRAP_REFUSALS

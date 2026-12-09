@@ -61,6 +61,53 @@ _INSPECTION_STATES = {
 }
 _MENU_PATH = ["Workspace", "Scripts", "Utility", "Resolve Agent Marker"]
 _PROJECT_PREFIX = "DaVinci Resolve - "
+_QT_NATIVE_PINS = {
+    "ResolveQtBootstrap.dll":
+        "95c79ad22df8b80410d6a4abeeba937012a67b45fc11c3a932638282d15de551",
+    "ResolveQtWorker.dll":
+        "9befd6aebf342c7adfe71ddaf946f000d3eb0eb8337c4e42fa05ce0ea9e1268f",
+}
+_QT_SOURCE_SHA = "ab829e935b6f8cdf34dc35f7be4b40f8df66a6a341f00383043d98990a282e0b"
+
+
+def hidden_bootstrap_revision() -> str | None:
+    """Identify only the installed, pinned hidden-action implementation.
+
+    This is asset evidence, never proof that a running Resolve accepted it.
+    It permits one audited retry of an old definite pre-dispatch refusal.
+    """
+    base = Path(__file__).parent
+    native = base / "native"
+    try:
+        for name, expected in _QT_NATIVE_PINS.items():
+            path = native / name
+            if path.is_symlink():
+                return None
+            with path.open("rb") as stream:
+                data = stream.read(2 * 1024 * 1024 + 1)
+            if (
+                len(data) > 2 * 1024 * 1024
+                or hashlib.sha256(data).hexdigest() != expected
+            ):
+                return None
+        bundle = ""
+        for name in (
+            "BootstrapProtocol.h", "ResolveQtBootstrap.cpp", "ResolveQtWorker.cpp",
+        ):
+            path = native / name
+            if path.is_symlink() or path.stat().st_size > 256 * 1024:
+                return None
+            bundle += name + "\n" + path.read_text(encoding="utf-8") + "\n"
+        if hashlib.sha256(bundle.encode()).hexdigest() != _QT_SOURCE_SHA:
+            return None
+        for name in ("ResolveQtBootstrap.cs", "ResolveBootstrapUI.ps1"):
+            path = base / name
+            if path.is_symlink() or path.stat().st_size > 256 * 1024:
+                return None
+            bundle += name + "\n" + path.read_text(encoding="utf-8-sig") + "\n"
+        return hashlib.sha256(bundle.encode()).hexdigest()
+    except (OSError, UnicodeError, ValueError):
+        return None
 
 
 class WindowsBootstrapError(RuntimeError):
@@ -292,6 +339,12 @@ class WindowsBootstrapAdapter:
         if sys.platform != "win32":
             raise WindowsBootstrapError("WINDOWS_REQUIRED")
 
+    def hidden_script_revision(self) -> str | None:
+        """Report verified assets, without loading a DLL or touching Resolve."""
+        if not self.enabled or sys.platform != "win32":
+            return None
+        return hidden_bootstrap_revision()
+
     def inspect(self) -> dict[str, Any]:
         """Read process/UI eligibility without focusing or changing the desktop."""
         self._available()
@@ -309,7 +362,7 @@ class WindowsBootstrapAdapter:
         A timeout or malformed response is uncertain: the supervisor must inspect
         native evidence instead of invoking again. This method does not retry.
         Background mode never expands menus or forces focus/input. It invokes
-        only an already exposed fixed script leaf, refusing unavailable actions.
+        an exposed fixed leaf or prepares its hidden Qt menu without showing it.
         A minimized window is restored once without activation. Foreground
         evidence and transient foreground events cover every background attempt.
         """

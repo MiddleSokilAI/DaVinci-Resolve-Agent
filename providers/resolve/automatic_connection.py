@@ -21,6 +21,7 @@ from providers.resolve.marker_supervisor import (
     Supervisor,
     _lock,
     _process_token,
+    hidden_bootstrap_retry_revision,
     operation_lock,
     read_active,
 )
@@ -196,11 +197,16 @@ class AutomaticConnection:
             if pending_project_creation(self.profile):
                 raise AutomaticConnectionError("PROJECT_CREATION_REQUIRES_RECOVERY")
             active = read_active(self.profile)
+            retry_revision = (
+                hidden_bootstrap_retry_revision(active, self.adapter)
+                if active else None
+            )
             if (
                 active
                 and active["phase"] == "recovery_required"
                 and active.get("last_error") in BACKGROUND_BOOTSTRAP_REFUSALS
                 and process_alive(active["process"])
+                and retry_revision is None
             ):
                 raise AutomaticConnectionError(active["last_error"])
             closure = close_intent(self.profile)
@@ -298,7 +304,13 @@ class AutomaticConnection:
                                             time.sleep(0.05)
                                     supervisor._new(host["process"], root)
                         else:
-                            Supervisor(self.profile).tick()
+                            status = Supervisor(self.profile).tick()
+                            if (
+                                retry_revision is not None
+                                and status.get("phase") == "recovery_required"
+                                and isinstance(status.get("reason"), str)
+                            ):
+                                raise AutomaticConnectionError(status["reason"])
                     elif host["state"] in {"process_ambiguous", "desktop_unavailable"}:
                         raise AutomaticConnectionError(str(host["state"]).upper())
             except OperationBusy:

@@ -70,6 +70,105 @@ class BootstrapFailure(RuntimeError):
         self.code = "MENU_NOT_ACCESSIBLE"
 
 
+def test_new_hidden_adapter_resumes_original_expired_generation_once(
+    setup: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile, adapter, native, _, now = setup
+    failure = BootstrapFailure(uncertain=False)
+    failure.code = "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE"
+    adapter.failure = failure
+    supervisor = watcher(setup)
+    assert supervisor.tick()["phase"] == "recovery_required"
+    original = read_active(profile)
+    assert original is not None
+    receipt = fixture_receipt(Path(original["runtime"]))
+    receipt_before = receipt.read_bytes()
+    monkeypatch.setattr(
+        adapter, "hidden_script_revision", lambda: "d" * 64, raising=False,
+    )
+    adapter.failure = None
+    now[0] += profile.startup_timeout_seconds + 100
+    assert supervisor.tick()["phase"] == "connected"
+    recovered = read_active(profile)
+    assert recovered is not None
+    for field in ("generation", "session", "runtime"):
+        assert recovered[field] == original[field]
+    assert recovered["hidden_bootstrap_recoveries"] == [{
+        "revision": "d" * 64, "at": now[0],
+        "previous_prepared_at": original["prepared_at"],
+    }]
+    assert receipt.read_bytes() == receipt_before
+    assert len(adapter.invocations) == 2 and len(native.calls) == 1
+    assert watcher(setup).tick()["phase"] == "connected"
+    assert len(adapter.invocations) == 2
+
+
+def test_same_hidden_revision_is_not_retried_after_a_second_refusal(
+    setup: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile, adapter, native, _, _ = setup
+    failure = BootstrapFailure(uncertain=False)
+    failure.code = "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE"
+    adapter.failure = failure
+    assert watcher(setup).tick()["phase"] == "recovery_required"
+    monkeypatch.setattr(
+        adapter, "hidden_script_revision", lambda: "d" * 64, raising=False,
+    )
+    assert watcher(setup).tick()["phase"] == "recovery_required"
+    state = read_active(profile)
+    assert state is not None and len(state["hidden_bootstrap_recoveries"]) == 1
+    assert watcher(setup).tick()["phase"] == "recovery_required"
+    assert read_active(profile) == state
+    assert len(adapter.invocations) == 2 and native.calls == []
+
+
+@pytest.mark.parametrize("code,uncertain", [
+    ("BACKGROUND_SCRIPT_ACTION_UNAVAILABLE", True),
+    ("BACKGROUND_FOCUS_CHANGED", False),
+    ("BACKGROUND_FOCUS_CHANGED", True),
+])
+def test_hidden_adapter_never_rearms_uncertain_or_focus_refusals(
+    setup: Any, monkeypatch: pytest.MonkeyPatch, code: str, uncertain: bool,
+) -> None:
+    profile, adapter, native, _, _ = setup
+    failure = BootstrapFailure(uncertain=uncertain)
+    failure.code = code
+    adapter.failure = failure
+    assert watcher(setup).tick()["phase"] == "recovery_required"
+    original = read_active(profile)
+    monkeypatch.setattr(
+        adapter, "hidden_script_revision", lambda: "d" * 64, raising=False,
+    )
+    adapter.failure = None
+    assert watcher(setup).tick()["phase"] == "recovery_required"
+    assert read_active(profile) == original
+    assert len(adapter.invocations) == 1 and native.calls == []
+
+
+def test_hidden_recovery_keeps_pending_sdk_write_fence_and_receipts(
+    setup: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile, adapter, native, _, _ = setup
+    failure = BootstrapFailure(uncertain=False)
+    failure.code = "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE"
+    adapter.failure = failure
+    assert watcher(setup).tick()["phase"] == "recovery_required"
+    original = read_active(profile)
+    owner = profile.state_directory / "sdk-write-owners" / "pending.json"
+    owner.parent.mkdir()
+    atomic_json(owner, {"phase": "pending"})
+    before = owner.read_bytes()
+    monkeypatch.setattr(
+        adapter, "hidden_script_revision", lambda: "d" * 64, raising=False,
+    )
+    adapter.failure = None
+    result = watcher(setup).tick()
+    assert result["phase"] == "recovery_required"
+    assert result["reason"] == "PREVIOUS_SDK_WRITE_REQUIRES_RECOVERY"
+    assert read_active(profile) == original and owner.read_bytes() == before
+    assert len(adapter.invocations) == 1 and native.calls == []
+
+
 class Adapter:
     """Fixed fake evidence and once-only dispatch with no process access."""
 

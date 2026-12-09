@@ -19,6 +19,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "PyQt5==5.15.11; sys_platform == 'win32'",
+  "PyQt5-Qt5==5.15.2; sys_platform == 'win32'",
   "lupa>=2,<3",
   "mypy>=1.10",
   "pytest>=8.0",
@@ -59,6 +61,11 @@ version = {attr = "agent.__version__"}
   "ResolveFairlightPatch.psm1",
   "ResolveHostMetadata.ps1",
   "ResolveBootstrapUI.ps1",
+  "ResolveQtBootstrap.cs",
+  "native/*.dll",
+  "native/*.cpp",
+  "native/*.h",
+  "native/*.json",
   "ResolveAutostartEntry.ps1",
   "ResolveProjectManagerUI.ps1",
   "ResolveProjectCreateUI.ps1",

@@ -194,6 +194,9 @@ def test_direct_background_action_never_opens_menus_and_disposes_focus_guard(
             $action=[pscustomobject]@{};
             $action|Add-Member ScriptMethod Invoke {$script:Calls++};return $action
         }
+        function Get-BootstrapQtAction {
+            throw 'BSUI_BACKGROUND_SCRIPT_ACTION_UNAVAILABLE'
+        }
         $errorCode=$null;$response=$null;
         try{
             $response=Invoke-BootstrapManagedMarker ([pscustomobject]@{
@@ -215,6 +218,76 @@ def test_direct_background_action_never_opens_menus_and_disposes_focus_guard(
     assert result["checks"] >= 2
     assert result["restores"] == int(window_state == "minimized")
     if available:
+        assert result["response"]["foreground_before"] == 789
+        assert result["response"]["foreground_after"] == 789
+
+
+@pytest.mark.parametrize("window_state", ["normal", "maximized", "minimized"])
+@pytest.mark.parametrize("validation_failure", [False, True])
+def test_hidden_leaf_fallback_disposes_action_even_if_final_validation_fails(
+    window_state: str, validation_failure: bool,
+) -> None:
+    result = _offline_powershell(r"""
+        $data=ConvertFrom-Json ([Console]::In.ReadToEnd());
+        $script:State=$data.state;$script:FailValidation=$data.fail;
+        $script:Prepared=$false;$script:Fallbacks=0;$script:GuardDisposed=0;
+        $script:DispatchStarted=$false;$script:Restores=0;
+        Add-Type @'
+using System;
+public sealed class OwnedHiddenAction : IDisposable {
+    public static int Calls, Disposals;
+    public void Invoke(){Calls++;}
+    public void Dispose(){Disposals++;}
+}
+'@;
+        function New-BootstrapFocusGuard {
+            $guard=[pscustomobject]@{Foreground=[IntPtr]::new(789)};
+            $guard|Add-Member ScriptMethod Check {};
+            $guard|Add-Member ScriptMethod Dispose {$script:GuardDisposed++};
+            return $guard
+        }
+        function Get-BootstrapForegroundHandle {return 789}
+        function Assert-BootstrapContext {
+            if($script:Prepared -and $script:FailValidation){throw 'IDENTITY_CHANGED'}
+            return [pscustomobject]@{Current=[pscustomobject]@{IsOffscreen=$false}}
+        }
+        function Get-BootstrapWindowState {param($Main) return $script:State}
+        function Get-BootstrapScriptHash {return 'hash'}
+        function Start-BootstrapBackgroundRestore {
+            $script:State='normal';$script:Restores++
+        }
+        function Activate-BootstrapWindow {throw 'Forbidden activation'}
+        function Expand-BootstrapMenu {throw 'Forbidden menu expansion'}
+        function Find-BootstrapMenuItem {
+            param($Names,$Optional)
+            if(($Names -join '|') -cne 'Resolve Agent Marker|Resolve Agent Marker.lua'){
+                throw 'Parent menu discovery requested'
+            }
+            if(!$Optional){throw 'Unsafe discovery'}
+            return $null
+        }
+        function Get-BootstrapQtAction {
+            $script:Fallbacks++;$script:Prepared=$true;return [OwnedHiddenAction]::new()
+        }
+        $errorCode=$null;$response=$null;
+        try{
+            $response=Invoke-BootstrapManagedMarker ([pscustomobject]@{
+                background_only=$true;expected_sha256='hash';
+                expected_process=[pscustomobject]@{pid=123;window_state=$data.state}
+            })
+        }catch{$errorCode=$_.Exception.Message}
+        @{error=$errorCode;calls=[OwnedHiddenAction]::Calls;
+          disposed=[OwnedHiddenAction]::Disposals;guards=$script:GuardDisposed;
+          started=$script:DispatchStarted;fallbacks=$script:Fallbacks;
+          restores=$script:Restores;response=$response}|
+            ConvertTo-Json -Depth 5 -Compress
+    """, {"state": window_state, "fail": validation_failure})
+    assert result["error"] == ("IDENTITY_CHANGED" if validation_failure else None)
+    assert result["fallbacks"] == result["disposed"] == result["guards"] == 1
+    assert result["calls"] == int(not validation_failure)
+    assert result["started"] is not validation_failure
+    assert result["restores"] == int(window_state == "minimized")
+    if not validation_failure:
         assert result["response"]["foreground_before"] == 789
         assert result["response"]["foreground_after"] == 789
 

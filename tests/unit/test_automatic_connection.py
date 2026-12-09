@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import threading
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,12 @@ from providers.resolve.automatic_connection import (
     AutomaticConnectionError,
     wait_operation,
 )
-from providers.resolve.marker_supervisor import OperationBusy, Profile, operation_lock
+from providers.resolve.marker_supervisor import (
+    OperationBusy,
+    Profile,
+    Supervisor,
+    operation_lock,
+)
 
 
 def profile_at(tmp_path: Path, *, enabled: bool = True) -> Profile:
@@ -75,6 +81,56 @@ def test_background_refusal_never_rotates_or_reinspects_ui(
     with pytest.raises(AutomaticConnectionError, match=code):
         connection.ensure()
     assert active == {"phase": "recovery_required", "last_error": code, "process": {}}
+
+
+@pytest.mark.parametrize("refusal", [None, "PREVIOUS_SDK_WRITE_REQUIRES_RECOVERY"])
+def test_new_hidden_bootstrap_revision_reaches_supervisor_without_open_or_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: str | None,
+) -> None:
+    profile = profile_at(tmp_path)
+    native = profile.runtime_base / "native"
+    native.mkdir()
+    process = {"pid": 123, "creation_time": "456", "executable_path": "Resolve.exe"}
+    active = {
+        "phase": "recovery_required",
+        "last_error": "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE",
+        "dispatch_started": False, "last_native_project": None,
+        "last_native_verified_at": None, "process": process, "runtime": str(native),
+    }
+    monkeypatch.setattr(module, "read_active", lambda profile: active)
+    monkeypatch.setattr(module, "process_alive", lambda process: True)
+    connection = AutomaticConnection(profile)
+    monkeypatch.setattr(
+        type(connection.adapter), "hidden_script_revision", lambda self: "a" * 64,
+    )
+    monkeypatch.setattr(
+        type(connection.adapter), "inspect",
+        lambda self: {"state": "project_window", "eligible": True, "process": process},
+    )
+    monkeypatch.setattr(
+        type(connection), "_open", lambda *args: pytest.fail("Project reopened"),
+    )
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda *args, **kw: pytest.fail("Resolve launched"),
+    )
+    calls = 0
+
+    def tick(self: Any) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        if refusal:
+            return {"phase": "recovery_required", "reason": refusal}
+        (native / "sdk-template.preset").touch()
+        active["phase"] = "connected"
+        return {"phase": "connected"}
+
+    monkeypatch.setattr(Supervisor, "tick", tick)
+    if refusal:
+        with pytest.raises(AutomaticConnectionError, match=refusal):
+            connection.ensure(timeout=2, allow_project_open=False)
+    else:
+        assert connection.ensure(timeout=2, allow_project_open=False) is active
+    assert calls == 1
 
 
 def test_background_refusal_of_exited_process_reaches_normal_inspection(
