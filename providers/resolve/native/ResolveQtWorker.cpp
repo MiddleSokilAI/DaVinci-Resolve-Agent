@@ -16,7 +16,7 @@
 #include "BootstrapProtocol.h"
 namespace {
 NativeRequest context{};
-LONG didDispatch = 0, blocked = 0;
+NativeResult selection{};
 thread_local bool inhibitEnabled = false;
 thread_local bool cleanupFailed = false;
 LRESULT CALLBACK inhibitActivation(int code, WPARAM wp, LPARAM lp) {
@@ -24,7 +24,7 @@ LRESULT CALLBACK inhibitActivation(int code, WPARAM wp, LPARAM lp) {
     // thread. It neither hooks nor consumes mouse/keyboard messages. Other apps
     // remain unaffected; there is no foreground correction or global lock.
     if (inhibitEnabled && (code == HCBT_ACTIVATE || code == HCBT_SETFOCUS)) {
-        ++blocked;
+        ++selection.blocked;
         return 1;
     }
     return CallNextHookEx(nullptr, code, wp, lp);
@@ -89,8 +89,8 @@ QMenu* populate(QAction* action) {
     return menu.data();
 }
 
-void invokeMarker() {
-    // Delay-loaded Qt is touched only in the already-running target process.
+void prepareMarker() {
+    // Qt is touched only in the already-running target process.
     if (!GetModuleHandleW(L"Qt5Core.dll") || !GetModuleHandleW(L"Qt5Widgets.dll"))
         throw QtUnavailable;
     if (QString::fromLatin1(qVersion()) != QStringLiteral("5.15.2"))
@@ -114,28 +114,42 @@ void invokeMarker() {
                                       QStringLiteral("Resolve Agent Marker.lua"));
     if (script->menu() || script->isSeparator()) throw MenuUnavailable;
     unchanged();
-    // The owner records uncertainty before sending the message. This local flag
-    // additionally distinguishes a positively observed pre-dispatch refusal.
-    didDispatch = 1;
-    script->trigger();
+    // Materialize/layout only the hidden QMenu, never show it. The host obtains
+    // the fixed leaf through MSAA hit-testing and retains the existing guarded
+    // asynchronous accessibility invocation. No script runs inside this DLL.
+    scripts->ensurePolished();
+    scripts->adjustSize();
+    HWND menu = reinterpret_cast<HWND>(scripts->winId());
+    DWORD owner = 0;
+    if (GetWindowThreadProcessId(menu, &owner) != context.thread || owner != context.process)
+        throw Identity;
+    const QRect rect = scripts->actionGeometry(script.data());
+    if (!rect.isValid() || scripts->isVisible()) throw UnexpectedUi;
+    const QPoint point = rect.center();
+    const qreal ratio = scripts->devicePixelRatioF();
+    POINT physical{qRound(point.x() * ratio), qRound(point.y() * ratio)};
+    if (!ClientToScreen(menu, &physical)) throw NativeFault;
     unchanged();
+    selection.ready = 1;
+    selection.menuWindow = reinterpret_cast<ULONGLONG>(menu);
+    selection.x = physical.x; selection.y = physical.y;
 }
 }
 extern "C" __declspec(dllexport) const char* ResolveAgentWorkerSourceSha() {
     return RESOLVE_AGENT_SOURCE_SHA;
 }
-extern "C" __declspec(dllexport) LONG ResolveAgentInvokeQtMarker(
+extern "C" __declspec(dllexport) LONG ResolveAgentPrepareQtMarker(
     const NativeRequest* request, DWORD size, NativeResult* output) {
     if (!request || !output || size != sizeof(NativeRequest) || request->schema != 1 ||
         request->reserved || !nativeIdentity(*request) ||
         GetCurrentProcessId() != request->process || GetCurrentThreadId() != request->thread)
         return -Identity;
-    context = *request; didDispatch = 0; blocked = 0; cleanupFailed = false;
+    context = *request; selection = NativeResult{}; cleanupFailed = false;
     LONG result = Completed;
-    try { invokeMarker(); }
+    try { prepareMarker(); }
     catch (Failure error) { result = -static_cast<LONG>(error); }
     catch (...) { result = -NativeFault; }
     if (cleanupFailed) result = -FocusGuardCleanup;
-    output->dispatched = didDispatch; output->blocked = blocked;
+    *output = selection;
     return result;
 }

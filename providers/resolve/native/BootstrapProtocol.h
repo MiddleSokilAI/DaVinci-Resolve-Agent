@@ -12,7 +12,11 @@ struct NativeRequest {
     DWORD schema, process, thread, reserved;
     ULONGLONG window, creation, foreground, nonce;
 };
-struct NativeResult { LONG dispatched, blocked; };
+struct NativeResult {
+    LONG ready, blocked;
+    ULONGLONG menuWindow;
+    LONG x, y;
+};
 static_assert(sizeof(NativeRequest) == 48, "Fixed x64 request ABI");
 inline bool nativeIdentity(const NativeRequest& request) {
     DWORD owner = 0;

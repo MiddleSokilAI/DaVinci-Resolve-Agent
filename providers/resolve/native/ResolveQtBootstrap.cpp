@@ -3,7 +3,8 @@
 namespace {
 #pragma data_seg(".ragent")
 NativeRequest request = {1,0,0,0,0,0,0,0};
-volatile LONG state = 0, dispatched = 0, blocked = 0;
+volatile LONG state = 0;
+NativeResult selection = {0,0,0,0,0};
 #pragma data_seg()
 #pragma comment(linker, "/SECTION:.ragent,RWS")
 LONG runWorker() {
@@ -25,13 +26,12 @@ LONG runWorker() {
     using Source = const char* (*)();
     using Invoke = LONG (*)(const NativeRequest*,DWORD,NativeResult*);
     auto source=reinterpret_cast<Source>(GetProcAddress(worker,"ResolveAgentWorkerSourceSha"));
-    auto invoke=reinterpret_cast<Invoke>(GetProcAddress(worker,"ResolveAgentInvokeQtMarker"));
+    auto invoke=reinterpret_cast<Invoke>(GetProcAddress(worker,"ResolveAgentPrepareQtMarker"));
     LONG code=-NativeFault;
     if (source && invoke && lstrcmpA(source(),RESOLVE_AGENT_SOURCE_SHA)==0) {
         NativeResult result{};
         code=invoke(&request,sizeof(request),&result);
-        InterlockedExchange(&dispatched,result.dispatched);
-        InterlockedExchange(&blocked,result.blocked);
+        selection = result;
     }
     // A failed CBT unhook is already inactive/pass-through. Keep its callback
     // module mapped until process exit rather than freeing a live address.
@@ -42,20 +42,20 @@ LONG runWorker() {
 extern "C" __declspec(dllexport) const char* ResolveAgentSourceSha() { return RESOLVE_AGENT_SOURCE_SHA; }
 extern "C" __declspec(dllexport) BOOL ResolveAgentPrepare(
     ULONGLONG window,DWORD pid,ULONGLONG ticks,ULONGLONG foreground,ULONGLONG ticket) {
-    if (!window || !pid || !ticks || !foreground || !ticket ||
+    if (!window || !pid || !ticks || !ticket ||
         InterlockedCompareExchange(&state,4,0)!=0) return FALSE;
     DWORD owner=0;
     DWORD thread=GetWindowThreadProcessId(reinterpret_cast<HWND>(window),&owner);
     request=NativeRequest{1,pid,thread,0,window,ticks,foreground,ticket};
-    dispatched=0; blocked=0;
+    selection=NativeResult{};
     if (!thread || owner!=pid || !nativeIdentity(request)) {state=0;return FALSE;}
     InterlockedExchange(&state,Prepared);return TRUE;
 }
-extern "C" __declspec(dllexport) LONG ResolveAgentStatus(ULONGLONG ticket,LONG* didDispatch,LONG* didBlock) {
-    if (!ticket || ticket!=request.nonce || !didDispatch || !didBlock) return -Identity;
-    *didDispatch=InterlockedCompareExchange(&dispatched,0,0);
-    *didBlock=InterlockedCompareExchange(&blocked,0,0);
-    return InterlockedCompareExchange(&state,0,0);
+extern "C" __declspec(dllexport) LONG ResolveAgentStatus(ULONGLONG ticket,NativeResult* output) {
+    if (!ticket || ticket!=request.nonce || !output) return -Identity;
+    LONG observed = InterlockedCompareExchange(&state,0,0);
+    if (observed == Completed || observed <= -10) *output=selection;
+    return observed;
 }
 extern "C" __declspec(dllexport) BOOL ResolveAgentRelease(ULONGLONG ticket) {
     if (!ticket || ticket!=request.nonce || state==Running) return FALSE;
