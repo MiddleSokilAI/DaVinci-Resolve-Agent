@@ -24,7 +24,9 @@ MENU_FILE = "Resolve Agent Marker.lua"
 MENU_HEADER = "-- DaVinci Resolve Agent: managed Free marker menu script\n"
 MAX_METADATA_BYTES = 65536
 MAX_SCRIPT_BYTES = 4 * 1024 * 1024
-MAX_RECEIPTS = 128
+# Cover the same bounded history as the strict project-open audit. A smaller
+# diagnostic budget must not strand an otherwise fully terminal native history.
+MAX_RECEIPTS = 1024
 EXIT_REASONS = ("acknowledged_stop", "lease_expired", "quit_requested", "error")
 
 

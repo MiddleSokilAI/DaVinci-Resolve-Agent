@@ -35,10 +35,10 @@ from providers.resolve.marker_supervisor import (
     runtime_history,
 )
 from providers.resolve.marker_transport import MarkerLeaseKeeper
-from providers.resolve.startup_diagnostics import inspect_startup
+from providers.resolve.startup_diagnostics import MAX_RECEIPTS, inspect_startup
 from providers.resolve.windows_project_manager import WindowsProjectManagerAdapter
 
-_MAX_RECEIPTS = 1024
+_MAX_RECEIPTS = MAX_RECEIPTS
 _MAX_RECEIPT_BYTES = 65536
 _PENDING = frozenset({"prepared", "dispatch_started", "awaiting_native"})
 _STATUSES = _PENDING | {"completed", "rejected"}
