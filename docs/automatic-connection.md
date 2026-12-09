@@ -36,11 +36,26 @@ When the bound editor is minimized, the enabled automatic Windows bootstrap
 restores it once with `SW_SHOWNOACTIVATE`, without a separate restore approval.
 It does not send mouse/keyboard input or call a foreground/focus API. The driver
 checks the original PID, process start time, executable, HWND, window caption,
-modal state and managed script hash again before dispatch. It captures the
-foreground HWND before restoration and checks it through restoration and script
-dispatch. A changed or unavailable foreground, failed restoration, modal dialog
-or changed process/window refuses further dispatch. Failure after the script
-dispatch boundary remains uncertain and is reconciled from native evidence.
+modal state and managed script hash again before dispatch. Every background
+attempt, including normal and maximized windows, captures the foreground HWND
+and subscribes to foreground events. A transient focus change remains a failure
+even if focus returns before the final snapshot. The observer is disposed on
+success and failure; it never restores focus or blocks the user's input.
+
+The background path does **not** expand Workspace, Scripts or Utility menus.
+Qt's accessibility popup actions can activate Resolve even without calling a
+foreground API. The agent discovers the fixed script leaf read-only and invokes
+that single action only when already exposed. If the leaf is absent, it returns
+`BACKGROUND_SCRIPT_ACTION_UNAVAILABLE` without opening a menu. There is no
+fallback to an activating UI path. On installations hiding that leaf in collapsed
+menus, unattended cold bootstrap remains unavailable; this change must not be
+described as complete cold-start support for Resolve Free.
+
+Foreground, observer and script-action refusals leave the generation in
+`recovery_required`. Automatic readiness returns that specific refusal without
+another UI inspection, restore, script dispatch or generation rotation. A
+pre-dispatch refusal records no script dispatch; a failure after dispatch retains
+its uncertain-dispatch flag. Native or editing operations are never resubmitted.
 
 Qt may report the generic UIA name `Resolve` for a minimized editor. Inspection
 reads the native caption on the same process-owned HWND to recover its project
@@ -52,9 +67,12 @@ The restore primitive follows Microsoft's
 [`SW_SHOWNOACTIVATE` contract](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow).
 Offline regression tests cover the dispatch guards, and a private owned Win32
 fixture on a private, never switched desktop verifies restoration without
-foreground change. This is not an
-end-to-end acceptance test against a running Resolve; that check remains pending
-for the integrated adapter. The test suite does not restore or modify Resolve.
+foreground change. PR39's integrated live check subsequently restored the editor
+but observed focus loss during bootstrap. The changes above remove the activating
+menu path and its normal-window retry gap. Tests cover exposed-leaf dispatch,
+missing-leaf refusal, transient events, observer cleanup and durable refusals.
+They do not establish live acceptance of this revised adapter; that check remains
+pending after merge/deployment. Tests do not restore or modify the working Resolve.
 
 ## Configuration
 

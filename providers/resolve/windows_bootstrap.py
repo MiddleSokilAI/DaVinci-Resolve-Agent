@@ -308,10 +308,10 @@ class WindowsBootstrapAdapter:
 
         A timeout or malformed response is uncertain: the supervisor must inspect
         native evidence instead of invoking again. This method does not retry.
-        Background mode forbids forced focus and input synthesis. A minimized
-        window is restored once without activation; foreground evidence is
-        checked throughout restoration and dispatch. Fixed accessibility menu
-        actions may otherwise activate Resolve through its own provider.
+        Background mode never expands menus or forces focus/input. It invokes
+        only an already exposed fixed script leaf, refusing unavailable actions.
+        A minimized window is restored once without activation. Foreground
+        evidence and transient foreground events cover every background attempt.
         """
         self._available()
         process = _validate_process(process, eligible=True)
@@ -416,17 +416,13 @@ class WindowsBootstrapAdapter:
     def _validate_response(result: dict[str, Any], payload: dict[str, Any]) -> None:
         """Check the exact evidence schema and keep UI separate from native state."""
         dispatch = payload["operation"] == "invoke_managed_marker"
-        background_restore = (
-            dispatch
-            and payload.get("background_only") is True
-            and payload["expected_process"]["window_state"] == "minimized"
-        )
+        background_dispatch = dispatch and payload.get("background_only") is True
         expected_fields = _COMMON_FIELDS | (
             {"script_sha256", "menu_path", "minimized_restored"}
             if dispatch
             else {"window_candidates", "window_candidates_truncated"}
         )
-        if background_restore:
+        if background_dispatch:
             expected_fields |= {"foreground_before", "foreground_after"}
         if (
             set(result) != expected_fields
@@ -467,7 +463,7 @@ class WindowsBootstrapAdapter:
                 )
             ):
                 raise ValueError("Dispatch identity changed.")
-            if background_restore and (
+            if background_dispatch and (
                 any(
                     type(result[key]) is not int
                     or not 0 < result[key] <= 0x7FFFFFFFFFFFFFFF

@@ -484,6 +484,34 @@ def test_uncertain_dispatch_is_never_reinvoked_even_after_watcher_restart(
     assert len(native.calls) == 3
 
 
+@pytest.mark.parametrize("uncertain", [False, True])
+@pytest.mark.parametrize("code", [
+    "BACKGROUND_FOCUS_CHANGED", "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE",
+    "BACKGROUND_FOREGROUND_UNAVAILABLE", "BACKGROUND_FOCUS_MONITOR_UNAVAILABLE",
+    "BACKGROUND_MENU_EXPANSION_FORBIDDEN",
+])
+def test_background_refusal_survives_restore_and_watcher_restart(
+    setup: Any, uncertain: bool, code: str,
+) -> None:
+    profile, adapter, native, _, _ = setup
+    adapter.process["window_state"] = "minimized"
+    error = BootstrapFailure(uncertain=uncertain)
+    error.code = code
+    adapter.failure = error
+    supervisor = watcher(setup)
+    assert supervisor.tick()["phase"] == "recovery_required"
+    original = read_active(profile)
+    assert original is not None
+    assert original["last_error"] == code
+    assert original["dispatch_started"] is uncertain
+    adapter.process["window_state"] = "normal"
+    adapter.failure = None
+    assert watcher(setup).tick()["phase"] == "recovery_required"
+    assert read_active(profile) == original
+    assert len(adapter.invocations) == 1
+    assert native.calls == []
+
+
 def test_unverified_dispatch_has_bounded_native_probe_window(setup: Any) -> None:
     _, adapter, native, _, now = setup
     native.error = RuntimeError("not connected")

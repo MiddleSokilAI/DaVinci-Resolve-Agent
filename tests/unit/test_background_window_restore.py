@@ -62,6 +62,15 @@ def test_background_restore_guards_dispatch_and_never_retries(fault: str) -> Non
         $script:Main=[pscustomobject]@{Current=[pscustomobject]@{IsOffscreen=$false}};
         if($script:Fault -ceq 'foreground-unavailable'){$script:Foreground=0}
         function Get-BootstrapForegroundHandle {return $script:Foreground}
+        function New-BootstrapFocusGuard {
+            if($script:Foreground -le 0){
+                Fail-Bootstrap 'BACKGROUND_FOREGROUND_UNAVAILABLE'
+            }
+            $guard=[pscustomobject]@{Foreground=[IntPtr]::new($script:Foreground)};
+            $guard|Add-Member ScriptMethod Check {};
+            $guard|Add-Member ScriptMethod Dispose {};
+            return $guard
+        }
         function Assert-BootstrapContext {
             if($script:Restores -gt 0 -and $script:Fault -ceq 'context'){
                 Fail-Bootstrap 'PROCESS_CHANGED'
@@ -84,9 +93,9 @@ def test_background_restore_guards_dispatch_and_never_retries(fault: str) -> Non
         function Assert-BootstrapForeground {throw 'Forbidden focus API'}
         function Find-BootstrapMenuItem {
             param($Names,$Optional)
-            if(!$Optional){return [pscustomobject]@{}}
+            return [pscustomobject]@{}
         }
-        function Expand-BootstrapMenu {param($Item)}
+        function Expand-BootstrapMenu {throw 'Activating submenu expansion used'}
         function Get-BootstrapMarkerAction {
             param($Item)
             if($script:Fault -ceq 'focus-before-dispatch'){$script:Foreground=999}
@@ -143,6 +152,102 @@ def test_background_restore_timeout_does_not_dispatch_or_restore_twice() -> None
     assert result == {
         "error": "BSUI_WINDOW_RESTORE_FAILED", "restores": 1, "restored": False,
     }
+
+
+@pytest.mark.parametrize("window_state", ["normal", "maximized", "minimized"])
+@pytest.mark.parametrize("available", [False, True])
+def test_direct_background_action_never_opens_menus_and_disposes_focus_guard(
+    window_state: str, available: bool,
+) -> None:
+    result = _offline_powershell(r"""
+        $data=ConvertFrom-Json ([Console]::In.ReadToEnd());
+        $script:State=$data.state;$script:Available=$data.available;
+        $script:Calls=0;$script:Disposed=0;$script:Checks=0;
+        $script:DispatchStarted=$false;$script:Restores=0;
+        function New-BootstrapFocusGuard {
+            $guard=[pscustomobject]@{Foreground=[IntPtr]::new(789)};
+            $guard|Add-Member ScriptMethod Check {$script:Checks++};
+            $guard|Add-Member ScriptMethod Dispose {$script:Disposed++};
+            return $guard
+        }
+        function Get-BootstrapForegroundHandle {return 789}
+        function Assert-BootstrapContext {
+            return [pscustomobject]@{Current=[pscustomobject]@{IsOffscreen=$false}}
+        }
+        function Get-BootstrapWindowState {param($Main) return $script:State}
+        function Get-BootstrapScriptHash {return 'hash'}
+        function Start-BootstrapBackgroundRestore {
+            $script:State='normal';$script:Restores++
+        }
+        function Activate-BootstrapWindow {throw 'Forbidden activation'}
+        function Expand-BootstrapMenu {throw 'Forbidden menu expansion'}
+        function Find-BootstrapMenuItem {
+            param($Names,$Optional)
+            if(($Names -join '|') -cne 'Resolve Agent Marker|Resolve Agent Marker.lua'){
+                throw 'Parent menu discovery requested'
+            }
+            if(!$Optional){throw 'Unsafe fallback requested'}
+            if($script:Available){return [pscustomobject]@{}}
+        }
+        function Get-BootstrapMarkerAction {
+            param($Item)
+            $action=[pscustomobject]@{};
+            $action|Add-Member ScriptMethod Invoke {$script:Calls++};return $action
+        }
+        $errorCode=$null;$response=$null;
+        try{
+            $response=Invoke-BootstrapManagedMarker ([pscustomobject]@{
+                background_only=$true;expected_sha256='hash';
+                expected_process=[pscustomobject]@{pid=123;window_state=$data.state}
+            })
+        }catch{$errorCode=$_.Exception.Message}
+        @{error=$errorCode;calls=$script:Calls;disposed=$script:Disposed;
+          checks=$script:Checks;started=$script:DispatchStarted;
+          restores=$script:Restores;response=$response}|
+            ConvertTo-Json -Depth 5 -Compress
+    """, {"state": window_state, "available": available})
+    assert result["error"] == (
+        None if available else "BSUI_BACKGROUND_SCRIPT_ACTION_UNAVAILABLE"
+    )
+    assert result["calls"] == int(available)
+    assert result["started"] is available
+    assert result["disposed"] == 1
+    assert result["checks"] >= 2
+    assert result["restores"] == int(window_state == "minimized")
+    if available:
+        assert result["response"]["foreground_before"] == 789
+        assert result["response"]["foreground_after"] == 789
+
+
+def test_native_foreground_event_guard_remembers_transient_change_without_ui() -> None:
+    result = _offline_powershell(r"""
+        Initialize-BootstrapRuntime;
+        $initial=[BootstrapNative]::GetForegroundWindow();
+        $guard=$null;$code=$null;
+        try{
+            $guard=New-BootstrapFocusGuard;
+            $guard.Check();
+            # Inject notifications into the REAL event callback, never change focus.
+            $flags=[Reflection.BindingFlags]'Instance,NonPublic';
+            $callback=[BootstrapFocusGuard].GetField('callback',$flags).GetValue($guard);
+            $null=$callback.DynamicInvoke([object[]]@(
+                [IntPtr]::Zero,[uint32]3,[IntPtr]::new(1),[int]0,[int]0,
+                [uint32]0,[uint32]0));
+            $null=$callback.DynamicInvoke([object[]]@(
+                [IntPtr]::Zero,[uint32]3,$initial,[int]0,[int]0,
+                [uint32]0,[uint32]0));
+            try{$guard.Check()}catch{$code=$_.Exception.Message}
+        }catch{$code=$_.Exception.Message}
+        finally{if($null -ne $guard){$guard.Dispose();$guard.Dispose()}}
+        @{code=$code;foreground_available=($initial -ne [IntPtr]::Zero);
+          unchanged=($initial -eq [BootstrapNative]::GetForegroundWindow())}|
+            ConvertTo-Json -Compress
+    """)
+    assert result["unchanged"] is True
+    assert result["code"] and (
+        "BSUI_BACKGROUND_FOCUS_CHANGED" if result["foreground_available"]
+        else "BSUI_BACKGROUND_FOREGROUND_UNAVAILABLE"
+    ) in result["code"]
 
 
 def test_native_noactivate_restores_only_private_minimized_window() -> None:

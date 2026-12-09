@@ -15,6 +15,7 @@ from typing import Any
 
 from providers.resolve.lua_transport import LuaSnapshotClient
 from providers.resolve.marker_supervisor import (
+    BACKGROUND_BOOTSTRAP_REFUSALS,
     OperationBusy,
     Profile,
     Supervisor,
@@ -195,6 +196,13 @@ class AutomaticConnection:
             if pending_project_creation(self.profile):
                 raise AutomaticConnectionError("PROJECT_CREATION_REQUIRES_RECOVERY")
             active = read_active(self.profile)
+            if (
+                active
+                and active["phase"] == "recovery_required"
+                and active.get("last_error") in BACKGROUND_BOOTSTRAP_REFUSALS
+                and process_alive(active["process"])
+            ):
+                raise AutomaticConnectionError(active["last_error"])
             closure = close_intent(self.profile)
             if closure:
                 if closure["phase"] == "pending":

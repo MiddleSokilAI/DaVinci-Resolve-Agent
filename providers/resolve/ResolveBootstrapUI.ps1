@@ -12,6 +12,7 @@ $script:ExpectedProcess = $null
 $script:ExpectedSha256 = ''
 $script:RestoredMinimized = $false
 $script:RestoreForeground = $null
+$script:ForegroundMonitor = $null
 $script:WindowCandidates = @()
 $script:WindowCandidatesTruncated = $false
 
@@ -218,6 +219,51 @@ public static class BootstrapNative {
             return GetUserObjectInformation(desktop,2,name,512,out needed)
                 && String.Equals(name.ToString(),"Default",StringComparison.OrdinalIgnoreCase);
         } finally { CloseDesktop(desktop); }
+    }
+}
+public sealed class BootstrapFocusGuard : IDisposable {
+    private delegate void WinEvent(IntPtr hook,uint ev,IntPtr window,int obj,int child,uint thread,uint time);
+    [StructLayout(LayoutKind.Sequential)] private struct Point {public int x,y;}
+    [StructLayout(LayoutKind.Sequential)] private struct Message {
+        public IntPtr window;public uint id;public UIntPtr wparam;public IntPtr lparam;
+        public uint time;public Point point;
+    }
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint min,uint max,IntPtr module,WinEvent callback,uint process,uint thread,uint flags);
+    [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("user32.dll")] private static extern bool PeekMessageW(out Message message,IntPtr window,uint min,uint max,uint remove);
+    [DllImport("user32.dll")] private static extern bool TranslateMessage(ref Message message);
+    [DllImport("user32.dll")] private static extern IntPtr DispatchMessageW(ref Message message);
+    private WinEvent callback;
+    private IntPtr hook;
+    private bool changed;
+    public IntPtr Foreground { get; private set; }
+    public BootstrapFocusGuard() {
+        Foreground=GetForegroundWindow();
+        if(Foreground==IntPtr.Zero)throw new Exception("BSUI_BACKGROUND_FOREGROUND_UNAVAILABLE");
+        callback=delegate(IntPtr h,uint ev,IntPtr window,int obj,int child,uint thread,uint time) {
+            if(window!=Foreground)changed=true;
+        };
+        // Out-of-context, read-only EVENT_SYSTEM_FOREGROUND observation.
+        hook=SetWinEventHook(3,3,IntPtr.Zero,callback,0,0,0);
+        if(hook==IntPtr.Zero)throw new Exception("BSUI_BACKGROUND_FOCUS_MONITOR_UNAVAILABLE");
+        try { Check(); } catch { Dispose();throw; }
+    }
+    public void Check() {
+        Message message;int count=0;
+        while(PeekMessageW(out message,IntPtr.Zero,0,0,1)) {
+            if(++count>256)throw new Exception("BSUI_BACKGROUND_FOCUS_MONITOR_UNAVAILABLE");
+            TranslateMessage(ref message);DispatchMessageW(ref message);
+        }
+        if(changed || GetForegroundWindow()!=Foreground)
+            throw new Exception("BSUI_BACKGROUND_FOCUS_CHANGED");
+    }
+    public void Dispose() {
+        if(hook!=IntPtr.Zero) {
+            if(!UnhookWinEvent(hook))throw new Exception("BSUI_BACKGROUND_FOCUS_MONITOR_UNAVAILABLE");
+            hook=IntPtr.Zero;
+        }
+        GC.KeepAlive(callback);
     }
 }
 '@ | Out-Null
@@ -465,6 +511,8 @@ function Get-BootstrapForegroundHandle {
 }
 
 function Assert-BootstrapRestoreForeground {
+    $monitor=Get-Variable -Name ForegroundMonitor -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if ($null -ne $monitor) { $monitor.Check() }
     if ((Get-BootstrapForegroundHandle) -ne $script:RestoreForeground) {
         Fail-Bootstrap 'BACKGROUND_FOCUS_CHANGED'
     }
@@ -478,7 +526,7 @@ function Start-BootstrapBackgroundRestore {
 }
 
 function Restore-BootstrapBackgroundWindow {
-    $script:RestoreForeground=Get-BootstrapForegroundHandle
+    if ($null -eq $script:RestoreForeground) { $script:RestoreForeground=Get-BootstrapForegroundHandle }
     if ($script:RestoreForeground -le 0) { Fail-Bootstrap 'BACKGROUND_FOREGROUND_UNAVAILABLE' }
     $null=Get-BootstrapScriptHash
     Start-BootstrapBackgroundRestore
@@ -569,6 +617,7 @@ function Find-BootstrapMenuItem([string[]]$Names, [bool]$Optional = $false) {
 }
 
 function Expand-BootstrapMenu($Item) {
+    if ($script:BackgroundOnly) { Fail-Bootstrap 'BACKGROUND_MENU_EXPANSION_FORBIDDEN' }
     $null=Assert-BootstrapContext
     if (!$script:BackgroundOnly) { Assert-BootstrapForeground }
     $expand=$null
@@ -605,7 +654,7 @@ public sealed class BootstrapMarkerAction {
     private int process;
     public static void ValidateSnapshot(string name,int role,int state,string action) {
         if(name!="Resolve Agent Marker" && name!="Resolve Agent Marker.lua") throw new Exception("BSUI_SCRIPT_ACCESSIBILITY_CHANGED");
-        if(role!=12 || (state & (1|0x8000|0x10000))!=0) throw new Exception("BSUI_SCRIPT_ACCESSIBILITY_UNAVAILABLE");
+        if(role!=12 || (state & (1|0x8000|0x10000|0x40000000))!=0) throw new Exception("BSUI_SCRIPT_ACCESSIBILITY_UNAVAILABLE");
         if(action!="Execute" && action!="Press" && action!="\u0412\u0438\u043a\u043e\u043d\u0430\u0442\u0438") throw new Exception("BSUI_SCRIPT_DEFAULT_ACTION_UNAVAILABLE");
     }
     private void Validate() {
@@ -655,10 +704,24 @@ function Get-BootstrapMarkerAction($Item) {
     return [BootstrapMarkerAction]::Prepare([IntPtr]::new($identity[1]),[int]$script:ExpectedProcess.pid)
 }
 
-function Invoke-BootstrapManagedMarker($Request) {
+function New-BootstrapFocusGuard { return [BootstrapFocusGuard]::new() }
+
+function Get-BootstrapBackgroundAction {
+    # Discovery only: never activate Qt's Workspace/Scripts popups.
+    $item=Find-BootstrapMenuItem @('Resolve Agent Marker','Resolve Agent Marker.lua') $true
+    if ($null -eq $item) { Fail-Bootstrap 'BACKGROUND_SCRIPT_ACTION_UNAVAILABLE' }
+    return Get-BootstrapMarkerAction $item
+}
+
+function Invoke-BootstrapManagedMarkerCore($Request) {
     $script:BackgroundOnly=($null -ne $Request.PSObject.Properties['background_only'])
     $script:RestoredMinimized=$false
     $script:RestoreForeground=$null
+    if ($script:BackgroundOnly) {
+        $script:ForegroundMonitor=New-BootstrapFocusGuard
+        $script:RestoreForeground=$script:ForegroundMonitor.Foreground.ToInt64()
+        Assert-BootstrapRestoreForeground
+    }
     $script:ExpectedProcess=$Request.expected_process
     $script:ExpectedSha256=$Request.expected_sha256
     $main=Assert-BootstrapContext
@@ -681,17 +744,21 @@ function Invoke-BootstrapManagedMarker($Request) {
     }
     if ($main.Current.IsOffscreen) { Fail-Bootstrap 'WINDOW_OFFSCREEN' }
     if (!$script:BackgroundOnly) { Activate-BootstrapWindow }
-    Expand-BootstrapMenu (Find-BootstrapMenuItem @('Workspace'))
-    Expand-BootstrapMenu (Find-BootstrapMenuItem @('Scripts'))
-    $menuPath=@('Workspace','Scripts')
-    $utility=Find-BootstrapMenuItem @('Utility') $true
-    if ($null -ne $utility) { Expand-BootstrapMenu $utility; $menuPath+=,'Utility' }
-    $item=Find-BootstrapMenuItem @('Resolve Agent Marker','Resolve Agent Marker.lua')
+    $menuPath=@('Workspace','Scripts','Utility')
     $invoke=$null
     if ($script:BackgroundOnly) {
-        $invoke=Get-BootstrapMarkerAction $item
-    } elseif (-not $item.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) {
-        Fail-Bootstrap 'SCRIPT_INVOKE_UNAVAILABLE'
+        Assert-BootstrapRestoreForeground
+        $invoke=Get-BootstrapBackgroundAction
+    } else {
+        Expand-BootstrapMenu (Find-BootstrapMenuItem @('Workspace'))
+        Expand-BootstrapMenu (Find-BootstrapMenuItem @('Scripts'))
+        $menuPath=@('Workspace','Scripts')
+        $utility=Find-BootstrapMenuItem @('Utility') $true
+        if ($null -ne $utility) { Expand-BootstrapMenu $utility; $menuPath+=,'Utility' }
+        $item=Find-BootstrapMenuItem @('Resolve Agent Marker','Resolve Agent Marker.lua')
+        if (-not $item.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) {
+            Fail-Bootstrap 'SCRIPT_INVOKE_UNAVAILABLE'
+        }
     }
     $null=Assert-BootstrapContext
     if (!$script:BackgroundOnly) { Assert-BootstrapForeground }
@@ -717,6 +784,15 @@ function Invoke-BootstrapManagedMarker($Request) {
         $result.foreground_after=Get-BootstrapForegroundHandle
     }
     return $result
+}
+
+function Invoke-BootstrapManagedMarker($Request) {
+    $script:ForegroundMonitor=$null
+    try { return Invoke-BootstrapManagedMarkerCore $Request }
+    finally {
+        if ($null -ne $script:ForegroundMonitor) { $script:ForegroundMonitor.Dispose() }
+        $script:ForegroundMonitor=$null
+    }
 }
 
 try {

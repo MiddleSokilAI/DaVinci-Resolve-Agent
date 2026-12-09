@@ -59,6 +59,43 @@ def test_live_process_and_sdk_session_need_no_foreground_or_ui(
     assert connection.ensure() is active
 
 
+@pytest.mark.parametrize("code", [
+    "BACKGROUND_FOCUS_CHANGED", "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE",
+])
+def test_background_refusal_never_rotates_or_reinspects_ui(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str,
+) -> None:
+    active = {"phase": "recovery_required", "last_error": code, "process": {}}
+    monkeypatch.setattr(module, "read_active", lambda profile: active)
+    monkeypatch.setattr(module, "process_alive", lambda process: True)
+    connection = AutomaticConnection(profile_at(tmp_path))
+    monkeypatch.setattr(
+        type(connection.adapter), "inspect", lambda self: pytest.fail("UI retried")
+    )
+    with pytest.raises(AutomaticConnectionError, match=code):
+        connection.ensure()
+    assert active == {"phase": "recovery_required", "last_error": code, "process": {}}
+
+
+def test_background_refusal_of_exited_process_reaches_normal_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from providers.resolve.windows_bootstrap import WindowsBootstrapError
+
+    active = {"phase": "recovery_required", "last_error": "BACKGROUND_FOCUS_CHANGED",
+              "process": {}}
+    monkeypatch.setattr(module, "read_active", lambda profile: active)
+    monkeypatch.setattr(module, "process_alive", lambda process: False)
+    connection = AutomaticConnection(profile_at(tmp_path))
+
+    def inspect(self: Any) -> dict[str, Any]:
+        raise WindowsBootstrapError("WRONG_PROCESS")
+
+    monkeypatch.setattr(type(connection.adapter), "inspect", inspect)
+    with pytest.raises(WindowsBootstrapError, match="WRONG_PROCESS"):
+        connection.ensure()
+
+
 @pytest.mark.parametrize("code,uncertain,retry", [
     ("DRIVER_FAILURE", False, True), ("TIMEOUT", False, True),
     ("DRIVER_FAILURE", True, False), ("WRONG_PROCESS", False, False),

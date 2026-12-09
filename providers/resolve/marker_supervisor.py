@@ -48,6 +48,14 @@ PHASES = frozenset(
     }
 )
 STATUS_PHASES = PHASES | {"disabled", "operation_busy", "dispatch_retry_wait"}
+BACKGROUND_BOOTSTRAP_REFUSALS = frozenset({
+    "BACKGROUND_FOCUS_CHANGED", "BACKGROUND_FOREGROUND_UNAVAILABLE",
+    "BACKGROUND_FOCUS_MONITOR_UNAVAILABLE", "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE",
+    "BACKGROUND_MENU_EXPANSION_FORBIDDEN",
+    "MENU_ITEM_UNAVAILABLE", "MENU_ITEM_AMBIGUOUS",
+    "SCRIPT_ACCESSIBILITY_UNAVAILABLE", "SCRIPT_ACCESSIBILITY_CHANGED",
+    "SCRIPT_ACCESSIBILITY_AMBIGUOUS", "SCRIPT_DEFAULT_ACTION_UNAVAILABLE",
+})
 
 
 class SupervisorError(RuntimeError):
@@ -766,6 +774,16 @@ class Supervisor:
                     )
             except (OSError, ValueError, RuntimeError) as error:
                 reason = str(getattr(error, "code", type(error).__name__))[:128]
+                if reason in BACKGROUND_BOOTSTRAP_REFUSALS:
+                    # Restoration may already have changed the window state.
+                    # Never rearm the same generation through a normal-window
+                    # attempt, or erase a focus violation after native success.
+                    active.update(
+                        phase="recovery_required", last_error=reason,
+                        dispatch_started=getattr(error, "uncertain", True) is not False,
+                    )
+                    self._save(active)
+                    return self._status("recovery_required", reason=reason)
                 if getattr(error, "uncertain", True) is False:
                     active.update(
                         phase="prepared",
