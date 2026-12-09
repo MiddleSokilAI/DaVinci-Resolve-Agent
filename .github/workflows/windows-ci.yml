@@ -46,6 +46,7 @@ jobs:
           name: fixed-qt-bootstrap
           path: |
             runtime/qt-bootstrap-build/Release/ResolveQtBootstrap.dll
+            runtime/qt-bootstrap-build/Release/ResolveQtWorker.dll
             runtime/qt-bootstrap-build/Release/build-proof.json
           if-no-files-found: error
   tests:
