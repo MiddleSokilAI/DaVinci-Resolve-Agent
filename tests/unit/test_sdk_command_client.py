@@ -76,6 +76,41 @@ class Channel:
             return {"error": str(error)}
 
 
+@pytest.mark.parametrize("denials", [1, 2, 3])
+def test_queue_read_retry_never_repeats_native_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denials: int
+) -> None:
+    worker, native, active = setup_worker(tmp_path, monkeypatch)
+    path = queued(worker, "create_timeline", {"name": "One"}, "key")
+    before = native.project.GetTimelineCount()
+    original_read = Path.read_text
+    attempts = 0
+
+    def read(file: Path, *args: Any, **kwargs: Any) -> str:
+        nonlocal attempts
+        if file == path:
+            attempts += 1
+            if attempts <= denials:
+                raise PermissionError("Windows sharing violation")
+        return original_read(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    if denials == 3:
+        with pytest.raises(PermissionError, match="sharing violation"):
+            worker.process(path)
+        assert path.is_file()
+        assert attempts == 3
+        assert native.project_manager.export_count == 0
+        assert native.project.GetTimelineCount() == before
+    else:
+        worker.process(path)
+        assert native.project_manager.export_count == 1
+        assert native.project.GetTimelineCount() == before + 1
+        worker.process(queued(worker, "create_timeline", {"name": "One"}, "key"))
+        assert native.project_manager.export_count == 1
+        assert native.project.GetTimelineCount() == before + 1
+
+
 def test_canonical_backup_readback_and_exactly_once_replay(tmp_path: Path) -> None:
     native = FakeResolve()
     channels: list[Channel] = []

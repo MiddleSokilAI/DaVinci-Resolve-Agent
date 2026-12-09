@@ -74,6 +74,7 @@ COLOR_PRESETS = {
     }
 }
 ALLOWED_ACTIONS = {
+    "import_xml_timeline",
     "close_project",
     "create_project",
     "ping",
@@ -116,6 +117,7 @@ ALLOWED_ACTIONS = {
     "start_render_job",
 }
 WRITE_ACTIONS = {
+    "import_xml_timeline",
     "close_project",
     "create_project",
     "import_media",
@@ -143,6 +145,7 @@ WRITE_ACTIONS = {
 }
 DESTRUCTIVE_ACTIONS = {"delete_clip"}
 CAPABILITY_BY_ACTION = {
+    "import_xml_timeline": "timeline.xml_import",
     "close_project": "project.close",
     "create_project": "project.create",
     "list_timeline_items": "clip.read",
@@ -706,6 +709,30 @@ def _validate_write_arguments(action: str, arguments: dict[str, Any]) -> None:
             raise ValueError(
                 "A bounded project name and confirm_create=true are required."
             )
+        return
+    if action == "import_xml_timeline":
+        required = {
+            "xml_path",
+            "name",
+            "media_roots",
+            "plan_hash",
+            "expected_project_id",
+        }
+        if set(arguments) != required:
+            raise ValueError("XML import requires exact reviewed arguments.")
+        if not all(
+            isinstance(arguments[k], str) and arguments[k]
+            for k in required - {"media_roots"}
+        ):
+            raise ValueError("XML import identities must be nonempty strings.")
+        if not re.fullmatch(r"[0-9a-f]{64}", arguments["plan_hash"]):
+            raise ValueError("XML import requires the preview hash.")
+        if (
+            not isinstance(arguments["media_roots"], list)
+            or not 1 <= len(arguments["media_roots"]) <= 8
+            or not all(isinstance(p, str) and p for p in arguments["media_roots"])
+        ):
+            raise ValueError("XML import requires 1-8 media roots.")
         return
     if action == "create_timeline":
         if set(arguments) != {"name"}:
@@ -3779,6 +3806,11 @@ def _execute_write_command(
     receipt = _read_receipt(command, directories["state"])
     if receipt is not None:
         return receipt, ["Returned the stored idempotent result."]
+
+    if command["action"] == "import_xml_timeline":
+        from providers.resolve.xml_timeline import execute
+
+        return execute(resolve, command, directories), []
 
     if command["action"] == "close_project":
         return _execute_close_project(resolve, command, directories)

@@ -282,6 +282,25 @@ class ResolveProviderClient:
             )
         return result
 
+    def import_xml_timeline(
+        self,
+        arguments: dict[str, Any],
+        *,
+        idempotency_key: str,
+        timeout_seconds: float = 300,
+    ) -> dict[str, Any]:
+        """Dispatch one reviewed XML assembly with mandatory backup."""
+        result = self._client.request(
+            provider="resolve",
+            action="import_xml_timeline",
+            arguments=arguments,
+            timeout_seconds=timeout_seconds,
+            idempotency_key=idempotency_key,
+            create_backup=True,
+        )
+        return self._object_value("import_xml_timeline", result)
+
+
     def import_media(
         self,
         paths: list[str],

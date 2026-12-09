@@ -34,6 +34,16 @@ class Workflow:
 
 
 WORKFLOWS = (
+    Workflow(
+        "xml_timeline_import",
+        (
+            "resolve_preview_xml_timeline",
+            "resolve_import_xml_timeline",
+            "resolve_inspect_xml_timeline_import",
+        ),
+        python_capabilities=("timeline.xml_import",),
+        media=True,
+    ),
     Workflow("project_inspection", ("resolve_get_project",),
              ("resolve_lua_get_project",), writes=False),
     Workflow("project_closure", ("resolve_close_project",),

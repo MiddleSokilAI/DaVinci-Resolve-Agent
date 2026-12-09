@@ -1,4 +1,4 @@
-"""Retire an uncertain render start only after its exact native process exits.
+"""Recover an uncertain render start from its exact ACK or process-exit proof.
 
 This records an error, never a successful render or permission to replay it.
 Caller holds operation.lock. Original packets and records remain archived.
@@ -127,6 +127,46 @@ def _archive(slot: MarkerSlot, destination: Path) -> None:
     slot.path.rename(destination / "inbox")
 
 
+def _native_start_ack(
+    root: Path, session: str, identity: str, wire: dict[str, Any], trace: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Collect the exact original response; never query or resend StartRendering."""
+    from providers.resolve.preset_envelope import read_payload
+
+    outputs = [
+        root / ("sdk-" + identity + suffix) for suffix in (".preset", ".ready.preset")
+    ]
+    for path in outputs:
+        _guard(path)
+    if not any(path.exists() for path in outputs):
+        return None
+    if not all(path.is_file() for path in outputs):
+        raise RuntimeError("RENDER_LATE_NATIVE_RESPONSE_REQUIRES_RECOVERY")
+    replies = [
+        read_payload(path, session=session, command_id=identity, direction="O")
+        for path in outputs
+    ]
+    reply = replies[0]
+    if (
+        reply != replies[1]
+        or reply.get("error") is not None
+        or type(reply.get("result")) is not bool
+    ):
+        raise RuntimeError("RENDER_NATIVE_ACK_INVALID")
+    raw = bytes.fromhex(reply["request_hex"])
+    if (
+        hashlib.sha256(raw).hexdigest() != trace["request_sha256"]
+        or json.loads(raw, object_pairs_hook=_object) != wire
+    ):
+        raise RuntimeError("RENDER_NATIVE_ACK_REQUEST_MISMATCH")
+    return {
+        "accepted": reply["result"],
+        "response": reply,
+        "sha256": {
+            str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in outputs
+        },
+    }
+
 def _retire(profile: Profile, path: Path, owner: dict[str, Any]) -> None:
     key = path.stem
     if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
@@ -158,7 +198,7 @@ def _retire(profile: Profile, path: Path, owner: dict[str, Any]) -> None:
             or binding.get("session") != session or metadata.get("session") != session):
         raise ValueError("Render generation mismatch")
     process = _validate_process(binding["process"])
-    proofs = [_process_exit_proof(process), _process_exit_proof(process)]
+    proofs = []  # Native acknowledgements take precedence over process-exit recovery.
     ledger_path = profile.runtime_base / "state/sdk-operations" / (key + ".json")
     ledger = _read(ledger_path)
     current_ledger = ledger
@@ -170,7 +210,8 @@ def _retire(profile: Profile, path: Path, owner: dict[str, Any]) -> None:
     _guard(journal_path)
     journal = _read(journal_path) if journal_path.exists() else None
     if journal is not None:
-        if (journal.get("kind") != _TAG or journal.get("owner") != owner
+        if (journal.get("kind") not in {_TAG, "native_render_start_ack_v1"}
+                or journal.get("owner") != owner
                 or journal.get("command") != command):
             raise ValueError("Render recovery journal mismatch")
         ledger = journal["ledger"]
@@ -203,13 +244,14 @@ def _retire(profile: Profile, path: Path, owner: dict[str, Any]) -> None:
                 sdk["data"].encode("ascii")
             ).hexdigest()):
         raise ValueError("Render dispatch evidence mismatch")
-    for suffix in (".preset", ".ready.preset"):
-        late = root / ("sdk-" + sdk["id"] + suffix)
-        _guard(late)
-        if late.exists():
-            raise RuntimeError("RENDER_LATE_NATIVE_RESPONSE_REQUIRES_RECOVERY")
+    acknowledgement = _native_start_ack(root, session, sdk["id"], wire, trace)
+    kind = "native_render_start_ack_v1" if acknowledgement is not None else _TAG
+    if acknowledgement is None:
+        proofs = [_process_exit_proof(process), _process_exit_proof(process)]
     if journal is not None and (
-        journal.get("trace") != trace or journal.get("guard") != guard.request
+        journal.get("kind") != kind
+        or journal.get("native_acknowledgement") != acknowledgement
+        or journal.get("trace") != trace or journal.get("guard") != guard.request
         or journal.get("rpc") != rpc.request
     ):
         raise ValueError("Render recovery packet history mismatch")
@@ -224,7 +266,8 @@ def _retire(profile: Profile, path: Path, owner: dict[str, Any]) -> None:
                 or original_response.get("status") != "error"):
             raise ValueError("Original render response mismatch")
         journal_path.parent.mkdir(exist_ok=True)
-        journal = {"kind": _TAG, "owner": owner, "ledger": ledger,
+        journal = {"kind": kind, "owner": owner, "ledger": ledger,
+                   "native_acknowledgement": acknowledgement,
                    "command": command, "trace": trace, "guard": guard.request,
                    "rpc": rpc.request, "process_exit_proofs": proofs,
                    "original_response": original_response}
@@ -241,7 +284,19 @@ def _retire(profile: Profile, path: Path, owner: dict[str, Any]) -> None:
                     "native_outcome": "unknown", "render_not_restarted": True,
                     "recovery_record": str(journal_path)},
     })
-    tag = {"kind": _TAG, "record": str(journal_path)}
+    if acknowledgement is not None:
+        response["error"] = {
+            "code": "ORIGINAL_RENDER_START_ACKNOWLEDGED",
+            "message": "The original StartRendering acknowledgement was recovered. "
+                       "No render was restarted; inspect the existing job status.",
+            "retryable": False,
+            "details": {"job_id": command["arguments"]["job_id"],
+                        "native_start_accepted": acknowledgement["accepted"],
+                        "render_completion_verified": False,
+                        "render_not_restarted": True,
+                        "recovery_record": str(journal_path)},
+        }
+    tag = {"kind": kind, "record": str(journal_path)}
     terminal_ledger = {**ledger, "phase": "completed", "response": response,
                        "terminal_recovery": tag}
     if current_ledger not in (ledger, terminal_ledger):
@@ -278,7 +333,9 @@ def replay_exited_render(
     if not path.exists():
         return None
     owner = _read(path)
-    if owner.get("terminal_recovery", {}).get("kind") != _TAG:
+    if owner.get("terminal_recovery", {}).get("kind") not in {
+        _TAG, "native_render_start_ack_v1"
+    }:
         return None
     if owner["fingerprint"] != bridge._request_fingerprint(command):
         raise RuntimeError("SDK_IDEMPOTENCY_CONFLICT")

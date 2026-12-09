@@ -9,6 +9,19 @@ from typing import Any
 from bridges.resolve.ResolveBridge import atomic_write_json
 
 REQUIRED: dict[str, dict[str, tuple[str, ...]]] = {
+    "timeline.xml_import": {
+        "MediaPool": ("ImportMedia", "CreateEmptyTimeline", "AppendToTimeline"),
+        "Timeline": (
+            "SetSettings",
+            "GetSettings",
+            "GetTrackSubType",
+            "AddTrack",
+            "DeleteTrack",
+            "SetStartTimecode",
+            "GetMarkers",
+        ),
+        "TimelineItem": ("SetProperties", "GetSourceStartFrame", "GetProperties"),
+    },
     "project.close": {
         "ProjectManager": (
             "CloseProject", "SaveProject", "ExportProject", "GetCurrentProject"

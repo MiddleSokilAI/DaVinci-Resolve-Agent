@@ -541,5 +541,27 @@
       "allow_destructive": false,
       "create_backup": true
     }
+  },
+  {
+    "protocol_version": "1.0",
+    "command_id": "0b718f51-27f7-4e35-bbfa-f56cdb8acd51",
+    "provider": "resolve",
+    "action": "import_xml_timeline",
+    "created_at": "2026-12-09T10:00:00Z",
+    "expires_at": "2026-12-09T10:05:00Z",
+    "idempotency_key": "example-import-xml-timeline",
+    "arguments": {
+      "xml_path": "C:/Media/review.xml",
+      "name": "Reviewed XML 4K",
+      "media_roots": [
+        "C:/Media"
+      ],
+      "plan_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expected_project_id": "example-project-uuid"
+    },
+    "safety": {
+      "create_backup": true,
+      "allow_destructive": false
+    }
   }
 ]

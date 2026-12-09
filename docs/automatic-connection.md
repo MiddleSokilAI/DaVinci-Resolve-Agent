@@ -1,7 +1,7 @@
 # Automatic Resolve connection
 
 The standard `davinci-agent-mcp` command defaults to `--backend auto`. It exposes
-the union of the main workflow and managed Free tool catalogues: 157 distinct
+the union of the main workflow and managed Free tool catalogues: 160 distinct
 tools. Discovery and offline workflows do not launch Resolve.
 
 For a native operation, the agent starts its hidden per-user watcher, launches
@@ -124,3 +124,10 @@ The original project was restored and the installed upstream-main bridge
 reconnected. Studio external-SDK routing is covered with API doubles; it has not
 been exercised against a Studio installation. This is not a claim that every
 editing workflow has been visually reviewed or every Resolve version validated.
+
+## XML timelines
+
+The canonical SDK workflow now includes [reviewed XML import](xml-timeline-import.md).
+Preview and retained-state inspection are local; apply requires explicit confirmation,
+backup, an exact project UUID and the original operation key. Native verification
+of the new XML importer is pending.

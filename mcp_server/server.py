@@ -57,6 +57,9 @@ def render_tool_error(error: Exception) -> CallToolResult:
     code = getattr(error, "code", "BRIDGE_CLIENT_ERROR")
     detail = str(error)
     evidence: dict[str, Any] = {"code": code, "detail": detail, "retryable": False}
+    details = getattr(error, "details", None)
+    if isinstance(details, dict) and details:
+        evidence["details"] = details
     if isinstance(error, ValueError):
         evidence["code"] = "INVALID_ARGUMENTS"
     elif isinstance(error, BridgeCommandError):
@@ -303,6 +306,69 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
             )
         except (AgentClientError, ValueError) as error:
             return render_tool_error(error)
+
+    @server.tool(annotations=READ_ONLY_TOOL)
+    async def resolve_preview_xml_timeline(
+        xml_path: str, name: str, media_roots: list[str]
+    ) -> CallToolResult:
+        """Review local XML and resolved sources without native calls."""
+        try:
+            return render_tool_result(
+                await asyncio.to_thread(
+                    service.resolve_preview_xml_timeline, xml_path, name, media_roots
+                )
+            )
+        except (AgentClientError, ValueError, RuntimeError) as error:
+            return render_tool_error(error)
+
+
+    @server.tool(annotations=READ_ONLY_TOOL)
+    async def resolve_inspect_xml_timeline_import(
+        idempotency_key: str,
+    ) -> CallToolResult:
+        """Read original-key import evidence without reconnect or writes."""
+        try:
+            return render_tool_result(
+                await asyncio.to_thread(
+                    service.resolve_inspect_xml_timeline_import, idempotency_key
+                )
+            )
+        except (AgentClientError, ValueError, RuntimeError) as error:
+            return render_tool_error(error)
+
+
+    @server.tool(annotations=WRITE_TOOL)
+    async def resolve_import_xml_timeline(
+        xml_path: str,
+        name: str,
+        media_roots: list[str],
+        plan_hash: str,
+        expected_project_id: str,
+        idempotency_key: str,
+        confirm_import: bool = False,
+        timeout_seconds: float = 300,
+    ) -> CallToolResult:
+        """Build a backed-up XML timeline with exact settings and clip readback.
+
+        Reuse the original key after uncertainty; never submit a replacement key.
+        """
+        try:
+            return render_tool_result(
+                await asyncio.to_thread(
+                    service.resolve_import_xml_timeline,
+                    xml_path,
+                    name,
+                    media_roots,
+                    plan_hash,
+                    expected_project_id,
+                    idempotency_key,
+                    confirm_import=confirm_import,
+                    timeout_seconds=timeout_seconds,
+                )
+            )
+        except (AgentClientError, ValueError, RuntimeError) as error:
+            return render_tool_error(error)
+
 
     @server.tool(annotations=WRITE_TOOL)
     async def resolve_import_media(
@@ -1090,7 +1156,7 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
         selection_name: str,
         candidates: list[dict[str, str | float]],
     ) -> dict[str, Any]:
-        """Analyze 2–8 full files or uniformly bounded source segments."""
+        """Analyze 2РІР‚вЂњ8 full files or uniformly bounded source segments."""
         return await asyncio.to_thread(
             service.analyze_take_candidates,
             selection_name=selection_name,

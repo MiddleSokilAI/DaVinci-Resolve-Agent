@@ -60,6 +60,7 @@
         "get_render_environment",
         "get_render_job_status",
         "import_media",
+        "import_xml_timeline",
         "create_project",
         "close_project",
         "create_timeline",
@@ -1120,6 +1121,7 @@
           "action": {
             "enum": [
               "import_media",
+        "import_xml_timeline",
               "create_project",
               "close_project",
               "create_timeline",
@@ -1215,6 +1217,57 @@
               },
               "confirm_close": {
                 "const": true
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "import_xml_timeline"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "xml_path",
+              "name",
+              "media_roots",
+              "plan_hash",
+              "expected_project_id"
+            ],
+            "properties": {
+              "xml_path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "media_roots": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "plan_hash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "expected_project_id": {
+                "type": "string",
+                "minLength": 1
               }
             }
           }

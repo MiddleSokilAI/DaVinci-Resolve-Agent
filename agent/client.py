@@ -48,7 +48,9 @@ class BridgeCommandError(AgentClientError):
         code: str,
         message: str,
         retryable: bool,
+        details: dict[str, Any] | None = None,
     ) -> None:
+        self.details = {} if details is None else details
         self.code = code
         self.retryable = retryable
         retry_hint = " Retry is allowed." if retryable else ""
@@ -258,4 +260,5 @@ class FilesystemCommandClient:
             code=str(error_payload["code"]),
             message=str(error_payload["message"]),
             retryable=bool(error_payload["retryable"]),
+            details=error_payload.get("details", {}),
         )
