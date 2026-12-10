@@ -63,11 +63,11 @@ _MENU_PATH = ["Workspace", "Scripts", "Utility", "Resolve Agent Marker"]
 _PROJECT_PREFIX = "DaVinci Resolve - "
 _QT_NATIVE_PINS = {
     "ResolveQtBootstrap.dll":
-        "95c79ad22df8b80410d6a4abeeba937012a67b45fc11c3a932638282d15de551",
+        "e1d46eef8bde0aef4e652544f0eee582df674905573c009946912782c9dc0f84",
     "ResolveQtWorker.dll":
-        "9befd6aebf342c7adfe71ddaf946f000d3eb0eb8337c4e42fa05ce0ea9e1268f",
+        "d1c66433ef64d2116237593ae25c1a9c0a1c93ef4c4778cebc2e98742c985da4",
 }
-_QT_SOURCE_SHA = "ab829e935b6f8cdf34dc35f7be4b40f8df66a6a341f00383043d98990a282e0b"
+_QT_SOURCE_SHA = "5b409bc98fbf141e8e8179d76c4c5e74aea60876ee7da7c439e928e40f9dd48b"
 
 
 def hidden_bootstrap_revision() -> str | None:

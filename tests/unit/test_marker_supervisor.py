@@ -70,12 +70,15 @@ class BootstrapFailure(RuntimeError):
         self.code = "MENU_NOT_ACCESSIBLE"
 
 
+@pytest.mark.parametrize("code", [
+    "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE", "SCRIPT_ACCESSIBILITY_UNAVAILABLE",
+])
 def test_new_hidden_adapter_resumes_original_expired_generation_once(
-    setup: Any, monkeypatch: pytest.MonkeyPatch,
+    setup: Any, monkeypatch: pytest.MonkeyPatch, code: str,
 ) -> None:
     profile, adapter, native, _, now = setup
     failure = BootstrapFailure(uncertain=False)
-    failure.code = "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE"
+    failure.code = code
     adapter.failure = failure
     supervisor = watcher(setup)
     assert supervisor.tick()["phase"] == "recovery_required"
@@ -97,6 +100,7 @@ def test_new_hidden_adapter_resumes_original_expired_generation_once(
         "revision": "d" * 64, "at": now[0],
         "previous_prepared_at": original["prepared_at"],
     }]
+    assert recovered["last_hidden_bootstrap_refusal"] == code
     assert receipt.read_bytes() == receipt_before
     assert len(adapter.invocations) == 2 and len(native.calls) == 1
     assert watcher(setup).tick()["phase"] == "connected"
@@ -124,6 +128,7 @@ def test_same_hidden_revision_is_not_retried_after_a_second_refusal(
 
 @pytest.mark.parametrize("code,uncertain", [
     ("BACKGROUND_SCRIPT_ACTION_UNAVAILABLE", True),
+    ("SCRIPT_ACCESSIBILITY_UNAVAILABLE", True),
     ("BACKGROUND_FOCUS_CHANGED", False),
     ("BACKGROUND_FOCUS_CHANGED", True),
 ])

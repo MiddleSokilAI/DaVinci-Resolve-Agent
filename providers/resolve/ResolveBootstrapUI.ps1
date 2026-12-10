@@ -715,8 +715,8 @@ function Get-BootstrapQtAction {
     $asset=Join-Path $PSScriptRoot 'native/ResolveQtBootstrap.dll'
     # Pins correspond to the reviewed, source-bound native CI build. Neither
     # paths nor hashes can be supplied through the MCP request.
-    $hash='95c79ad22df8b80410d6a4abeeba937012a67b45fc11c3a932638282d15de551'
-    $workerHash='9befd6aebf342c7adfe71ddaf946f000d3eb0eb8337c4e42fa05ce0ea9e1268f'
+    $hash='e1d46eef8bde0aef4e652544f0eee582df674905573c009946912782c9dc0f84'
+    $workerHash='d1c66433ef64d2116237593ae25c1a9c0a1c93ef4c4778cebc2e98742c985da4'
     $action=[BootstrapQtMarkerAction]::new($asset,$hash,$workerHash,
         [long]$script:ExpectedProcess.window_handle,[uint32]$script:ExpectedProcess.pid,
         [uint64]$script:ExpectedProcess.creation_time,[uint64]$script:RestoreForeground)
@@ -729,10 +729,15 @@ function Get-BootstrapQtAction {
 }
 
 function Get-BootstrapBackgroundAction {
-    # Reuse an exposed leaf. Otherwise prepare the same fixed leaf through Qt,
-    # without expanding/showing Workspace, Scripts, Utility or another popup.
+    # Resolve can expose UIA while its MSAA menu has no children. Prefer the
+    # fixed Qt path even when UIA appears to expose the script. Only an unsupported
+    # Qt runtime may use the existing exposed accessibility leaf.
+    try { return Get-BootstrapQtAction }
+    catch {
+        if ($_.Exception.ToString() -notmatch '\bBSUI_BACKGROUND_QT_UNAVAILABLE\b') { throw }
+    }
     $item=Find-BootstrapMenuItem @('Resolve Agent Marker','Resolve Agent Marker.lua') $true
-    if ($null -eq $item) { return Get-BootstrapQtAction }
+    if ($null -eq $item) { Fail-Bootstrap 'BACKGROUND_SCRIPT_ACTION_UNAVAILABLE' }
     return Get-BootstrapMarkerAction $item
 }
 

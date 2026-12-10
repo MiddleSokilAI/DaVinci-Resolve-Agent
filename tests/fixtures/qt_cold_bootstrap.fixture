@@ -19,11 +19,11 @@ if not u.GetUserObjectInformationW(u.GetThreadDesktop(k.GetCurrentThreadId()), 2
 if not desktop_name.value.startswith('ResolveBootstrapTest-'):
     raise RuntimeError('Refusing Qt on desktop: '+repr(desktop_name.value))
 
-from PyQt5.QtCore import QTimer, Qt
+from PyQt5.QtCore import QAbstractNativeEventFilter, QEventLoop, QTimer, Qt
 from PyQt5.QtWidgets import QApplication, QMainWindow
 
 state_path, marker_path, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-assert mode in {'success', 'missing', 'duplicate', 'disabled', 'pause', 'generic_title', 'scaled'}
+assert mode in {'success', 'missing', 'duplicate', 'disabled', 'resident', 'generic_title', 'scaled', 'msaa_unavailable', 'queue_timeout'}
 u.GetForegroundWindow.restype = w.HWND
 u.GetDpiForWindow.argtypes = [w.HWND]
 u.GetDpiForWindow.restype = w.UINT
@@ -37,6 +37,16 @@ assert k.GetProcessTimes(k.GetCurrentProcess(), *[ctypes.byref(v) for v in times
 ticks = ((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime) + 504911232000000000
 
 app = QApplication([])
+class NoClientMsaa(QAbstractNativeEventFilter):
+    def nativeEventFilter(self, kind, message):
+        msg = ctypes.cast(int(message), ctypes.POINTER(w.MSG)).contents
+        if msg.message == 0x003d and (msg.lParam & 0xffffffff) == 0xfffffffc:
+            # Reproduce an HWND whose external MSAA proxy exposes no Qt items.
+            return True, 0
+        return False, 0
+no_msaa = NoClientMsaa()
+if mode == 'msaa_unavailable':
+    app.installNativeEventFilter(no_msaa)
 main = QMainWindow()
 main.setWindowTitle('Resolve' if mode == 'generic_title' else 'DaVinci Resolve - Cold bootstrap fixture')
 main.resize(400, 250)
@@ -51,17 +61,29 @@ if mode == 'generic_title':
 menus = [workspace]
 calls = 0
 focus_probe = {}
+preparations = 0
 
 def launch():
     global calls
     calls += 1
+    script_focus = None
+    if mode == 'resident':
+        # Only on this guarded private test desktop: prove the preparation guard
+        # has ended before a resident script, rather than locking focus for it.
+        before = u.GetActiveWindow()
+        u.SetActiveWindow(int(main.winId()))
+        script_focus = dict(before=before, after=u.GetActiveWindow(), expected=int(main.winId()))
     marker_path.write_text(json.dumps(dict(calls=calls,
         visible_menus=sum(m.isVisible() for m in menus),
         focus_probe=focus_probe,
+        script_focus=script_focus,
         foreground=u.GetForegroundWindow() or 0)), encoding='utf-8')
-    if mode == 'pause':
-        import time
-        time.sleep(.7)
+    if mode == 'resident':
+        # A resident Lua-like body must not keep the worker/CBT guard on stack.
+        loop = QEventLoop()
+        QTimer.singleShot(4000, loop.quit)
+        loop.exec_()
+        marker_path.with_name('resident-completed.json').write_text('{}')
 
 def populate_utility(menu):
     menu.clear()
@@ -81,6 +103,11 @@ def populate_scripts(menu):
     utility.aboutToShow.connect(lambda: populate_utility(utility), Qt.DirectConnection)
 
 def populate_workspace():
+    global preparations
+    preparations += 1
+    if mode == 'queue_timeout' and preparations == 2:
+        import time
+        time.sleep(1)
     focus_probe['before'] = u.GetActiveWindow()
     u.SetActiveWindow(int(main.winId()))
     focus_probe['after'] = u.GetActiveWindow()
@@ -90,7 +117,7 @@ def populate_workspace():
     scripts.aboutToShow.connect(lambda: populate_scripts(scripts), Qt.DirectConnection)
 
 workspace.aboutToShow.connect(populate_workspace, Qt.DirectConnection)
-state_path.write_text(json.dumps(dict(pid=os.getpid(), hwnd=int(main.winId()),
+state_path.write_text(json.dumps(dict(mode=mode, pid=os.getpid(), hwnd=int(main.winId()),
     dpi=u.GetDpiForWindow(int(main.winId())), ratio=main.devicePixelRatioF(),
     qt_title=main.windowTitle(),
     ticks=ticks, foreground=u.GetForegroundWindow() or 0,

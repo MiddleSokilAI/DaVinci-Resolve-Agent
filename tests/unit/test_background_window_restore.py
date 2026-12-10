@@ -96,6 +96,7 @@ def test_background_restore_guards_dispatch_and_never_retries(fault: str) -> Non
             return [pscustomobject]@{}
         }
         function Expand-BootstrapMenu {throw 'Activating submenu expansion used'}
+        function Get-BootstrapQtAction {return Get-BootstrapMarkerAction $null}
         function Get-BootstrapMarkerAction {
             param($Item)
             if($script:Fault -ceq 'focus-before-dispatch'){$script:Foreground=999}
@@ -195,7 +196,7 @@ def test_direct_background_action_never_opens_menus_and_disposes_focus_guard(
             $action|Add-Member ScriptMethod Invoke {$script:Calls++};return $action
         }
         function Get-BootstrapQtAction {
-            throw 'BSUI_BACKGROUND_SCRIPT_ACTION_UNAVAILABLE'
+            throw 'BSUI_BACKGROUND_QT_UNAVAILABLE'
         }
         $errorCode=$null;$response=$null;
         try{
@@ -290,6 +291,21 @@ public sealed class OwnedHiddenAction : IDisposable {
     if not validation_failure:
         assert result["response"]["foreground_before"] == 789
         assert result["response"]["foreground_after"] == 789
+
+
+@pytest.mark.parametrize("code", [
+    "BACKGROUND_FOCUS_CHANGED", "BACKGROUND_QT_UI_CHANGED",
+    "QT_BOOTSTRAP_UNVERIFIED", "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE",
+])
+def test_qt_preparation_refusal_never_uses_a_legacy_dispatch(code: str) -> None:
+    result = _offline_powershell(r"""
+        $script:Code=ConvertFrom-Json ([Console]::In.ReadToEnd());
+        function Get-BootstrapQtAction {throw ('BSUI_'+$script:Code)}
+        function Find-BootstrapMenuItem {throw 'Forbidden legacy dispatch'}
+        try{$null=Get-BootstrapBackgroundAction;throw 'Unexpected success'}
+        catch {$_.Exception.Message|ConvertTo-Json -Compress}
+    """, code)
+    assert result == "BSUI_" + code
 
 
 def test_native_foreground_event_guard_remembers_transient_change_without_ui() -> None:

@@ -62,10 +62,15 @@ BACKGROUND_BOOTSTRAP_REFUSALS = frozenset({
 })
 
 
+HIDDEN_BOOTSTRAP_PREDISPATCH_REFUSALS = frozenset({
+    "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE", "SCRIPT_ACCESSIBILITY_UNAVAILABLE",
+})
+
+
 def hidden_bootstrap_retry_revision(
     active: dict[str, Any], adapter: Any,
 ) -> str | None:
-    """Allow a new verified implementation only after a definite missing leaf.
+    """Allow verified recovery of a definite missing/inaccessible script leaf.
 
     No focus violation, uncertain dispatch, previous native proof, or repeated
     attempt with the same revision is eligible. The locked writer audits all
@@ -73,7 +78,8 @@ def hidden_bootstrap_retry_revision(
     """
     if (
         active.get("phase") != "recovery_required"
-        or active.get("last_error") != "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE"
+        or not isinstance(active.get("last_error"), str)
+        or active.get("last_error") not in HIDDEN_BOOTSTRAP_PREDISPATCH_REFUSALS
         or active.get("dispatch_started") is not False
         or active.get("last_native_project") is not None
         or active.get("last_native_verified_at") is not None
@@ -93,6 +99,12 @@ def hidden_bootstrap_retry_revision(
 
 def _hidden_bootstrap_history(active: dict[str, Any]) -> list[dict[str, Any]]:
     """Validate the bounded audit of same-generation pre-dispatch recovery."""
+    refusal = active.get("last_hidden_bootstrap_refusal")
+    if refusal is not None and (
+        not isinstance(refusal, str)
+        or refusal not in HIDDEN_BOOTSTRAP_PREDISPATCH_REFUSALS
+    ):
+        raise SupervisorError("INVALID_HIDDEN_BOOTSTRAP_HISTORY")
     value = active.get("hidden_bootstrap_recoveries", [])
     if not isinstance(value, list) or len(value) > 8:
         raise SupervisorError("INVALID_HIDDEN_BOOTSTRAP_HISTORY")
@@ -574,6 +586,8 @@ class Supervisor:
             *_hidden_bootstrap_history(active),
             {"revision": revision, "at": now, "previous_prepared_at": previous},
         ]
+        # Keep the existing entry shape readable by already connected clients.
+        active["last_hidden_bootstrap_refusal"] = active["last_error"]
         active.update(phase="prepared", prepared_at=now, dispatch_started_at=None)
         self._save(active)
         return True

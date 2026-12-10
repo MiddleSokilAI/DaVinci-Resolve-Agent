@@ -114,8 +114,11 @@ def run_owned_qt(
         processes.append(host)
         assert host.wait(15) == 0, host.log.read_text(errors="replace")
         result: dict[str, Any] = json.loads(host.log.read_text(encoding="utf-8-sig"))
-        deadline = time.monotonic() + 2
-        while result["ok"] and not marker.exists() and time.monotonic() < deadline:
+        deadline = time.monotonic() + 5
+        while (
+            result["dispatched"] and not marker.exists()
+            and time.monotonic() < deadline
+        ):
             time.sleep(.02)
         result["marker"] = json.loads(marker.read_text()) if marker.exists() else None
         result["dpi"] = original["dpi"]
@@ -127,7 +130,9 @@ def run_owned_qt(
         assert user.CloseDesktop(desktop)
 
 
-@pytest.mark.parametrize("mode", ["success", "generic_title", "scaled"])
+@pytest.mark.parametrize("mode", [
+    "success", "generic_title", "scaled", "msaa_unavailable", "resident",
+])
 def test_real_lazy_qt_bootstrap_and_replay_without_showing_menus(
     win32: tuple[Any, types.ModuleType], tmp_path: Path, mode: str,
 ) -> None:
@@ -142,6 +147,11 @@ def test_real_lazy_qt_bootstrap_and_replay_without_showing_menus(
     assert probe["before"] == probe["after"]
     if mode == "scaled":
         assert result["ratio"] > 1
+    if mode == "resident":
+        assert result["invoke_ms"] < 1000
+        assert not result["resident_completed"]
+        focus = result["marker"]["script_focus"]
+        assert focus["after"] == focus["expected"] != focus["before"]
 
 
 @pytest.mark.parametrize("mode,code", [
@@ -156,3 +166,13 @@ def test_invalid_native_leaf_never_runs_a_script(
     assert not result["ok"] and not result["dispatched"]
     assert code in result["error"]
     assert result["marker"] is None
+
+
+def test_lost_queue_acknowledgement_never_repeats_native_dispatch(
+    win32: tuple[Any, types.ModuleType], tmp_path: Path,
+) -> None:
+    result = run_owned_qt(win32, tmp_path, "queue_timeout")
+    assert not result["ok"] and result["dispatched"]
+    assert "QT_BOOTSTRAP_DISPATCH_TIMEOUT" in result["error"]
+    assert "QT_BOOTSTRAP_ALREADY_USED" in result["replay"]
+    assert result["marker"]["calls"] == 1

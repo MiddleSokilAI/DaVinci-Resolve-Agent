@@ -12,16 +12,22 @@ function NativeHash($path) {
 }
 $hash=NativeHash $dll
 $workerHash=NativeHash $worker
+$timeout=if($state.mode -eq 'queue_timeout'){200}else{10000}
 $action=[BootstrapQtMarkerAction]::new($dll,$hash,$workerHash,[long]$state.hwnd,
-    [uint32]$state.pid,[uint64]$state.ticks,[uint64]$state.foreground)
+    [uint32]$state.pid,[uint64]$state.ticks,[uint64]$state.foreground,$timeout)
 try {
  $action.PrepareHiddenAction()
  $startedBeforeInvoke=[IO.File]::Exists((Join-Path (Split-Path -Parent $StateFile) 'called.json'))
+ $watch=[Diagnostics.Stopwatch]::StartNew()
  $action.Invoke()
+ $invokeMs=$watch.ElapsedMilliseconds
  $replay=$null
  try {$action.Invoke()}catch{$replay=$_.Exception.Message}
  @{ok=$true;dispatched=$action.DispatchStarted;replay=$replay;
-   started_before_invoke=$startedBeforeInvoke;blocked=$action.BlockedActivations}|ConvertTo-Json -Compress
+   started_before_invoke=$startedBeforeInvoke;blocked=$action.BlockedActivations;
+   invoke_ms=$invokeMs;resident_completed=[IO.File]::Exists((Join-Path (Split-Path -Parent $StateFile) 'resident-completed.json'))}|ConvertTo-Json -Compress
 } catch {
- @{ok=$false;dispatched=$action.DispatchStarted;error=$_.Exception.Message}|ConvertTo-Json -Compress
+ $failure=$_.Exception.Message;$replay=$null
+ if($action.DispatchStarted){try{$action.Invoke()}catch{$replay=$_.Exception.Message}}
+ @{ok=$false;dispatched=$action.DispatchStarted;error=$failure;replay=$replay}|ConvertTo-Json -Compress
 } finally {$action.Dispose()}

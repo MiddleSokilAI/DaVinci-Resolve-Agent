@@ -43,8 +43,7 @@ even if focus returns before the final snapshot. The observer is disposed on
 success and failure; it never restores focus or blocks the user's input.
 
 The background path does **not** expand or show Workspace, Scripts or Utility
-menus. It reuses an exposed fixed script leaf when available. For cold menus on
-Windows x64 with Qt 5.15.2, the bundled native adapter prepares the hidden leaf
+menus. On Windows x64 with Qt 5.15.2, the bundled native adapter prepares the hidden leaf
 on the existing GUI thread: it emits only the fixed menus' `aboutToShow` signals
 and lays out the hidden menu. A thread-scoped Windows hook delivers a fixed,
 nonce-bound request to the original HWND, PID and process creation time. The
@@ -56,19 +55,30 @@ has no Qt imports and loads its fixed worker only inside the target process.
 A local CBT guard denies activation/focus requests on that GUI thread only
 during synchronous hidden-menu preparation. It consumes no mouse or keyboard
 input and does not lock input globally or correct foreground focus afterward.
-Preparation never invokes a script or a project API. The host then obtains the
-exact enabled script leaf through MSAA hit-testing, verifies its identity and
-uses the existing asynchronous accessibility action once. The native hook is
-detached before script dispatch. Unsupported Qt versions, ambiguous/disabled
-leaves, unexpected popups and identity changes refuse without activating menus.
+Preparation never invokes a script or a project API. A second request with a new
+nonce rechecks the original window, foreground and fixed script on the GUI thread,
+then queues only the zero-argument `QAction::trigger` Qt slot. The queued event is
+owned by Resolve's already loaded Qt modules; it retains no callback or lambda
+from the helper DLL. The hook and activation guard finish before the resident
+script executes. No script source or object/method selector comes from MCP.
+
+This path does not require external MSAA: a live PR40 check found the correct Qt
+script, but its hidden native menu's external MSAA object had zero children.
+The adapter refused before dispatch with `SCRIPT_ACCESSIBILITY_UNAVAILABLE`.
+Only `BACKGROUND_QT_UNAVAILABLE` permits the existing exposed MSAA leaf fallback;
+focus, identity, source-pin and menu refusals never try another dispatch API.
+Ambiguous/disabled leaves and unexpected popups refuse without activating menus.
 
 Foreground, observer and script-action refusals leave the generation in
 `recovery_required`. Focus failures and uncertain script dispatch remain fenced.
-An old `BACKGROUND_SCRIPT_ACTION_UNAVAILABLE` refusal with definite
+An old `BACKGROUND_SCRIPT_ACTION_UNAVAILABLE` or `SCRIPT_ACCESSIBILITY_UNAVAILABLE`
+refusal with definite
 `dispatch_started=false` and no native startup evidence permits one audited
 bridge-start retry per verified adapter revision. It preserves the generation,
 session, runtime, original project operation key and receipts; a bounded audit
-records each attempt. All SDK owners, runtime history and native receipts are
+records each attempt; a separate optional field retains the latest prior refusal
+code. The existing audit entry shape stays readable by connected older clients.
+All SDK owners, runtime history and native receipts are
 audited under the existing operation lock before retry. Unknown writes still
 block recovery. A second missing-leaf refusal under the same revision does not
 dispatch again. Project creation uses this same recovery without resubmitting
@@ -88,8 +98,10 @@ foreground change. PR39's integrated live check subsequently restored the editor
 but observed focus loss during bootstrap. The revised adapter has native proof
 in an owned Qt 5.15.2 process on a private, never switched Windows desktop:
 initially empty lazy menus, generic Qt title with a specific Win32 caption,
-150% scaling, blocked activation during preparation, one accessibility dispatch,
-no popup display and rejection of a second invocation. Missing, duplicate and
+150% scaling, blocked activation during preparation, one queued dispatch,
+no popup display and rejection of a second invocation. Regression fixtures also
+disable the external MSAA client provider and run a resident script body: neither
+blocks the queued path or keeps the native guard active. Missing, duplicate and
 disabled leaves refuse before dispatch. The child checks its actual desktop
 before importing Qt or creating a window. These tests do not establish native
 acceptance in Resolve; that remains pending after merged-main deployment.
