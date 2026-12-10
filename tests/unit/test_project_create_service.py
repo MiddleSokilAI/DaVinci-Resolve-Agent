@@ -267,6 +267,33 @@ def test_bootstrap_error_preserves_cause_and_original_creation(
     assert f.calls == before
 
 
+@pytest.mark.parametrize("uncertain", [False, True])
+@pytest.mark.parametrize("code", [
+    "BACKGROUND_FOCUS_CHANGED", "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE",
+])
+def test_background_refusal_keeps_original_creation_without_bootstrap_retry(
+    tmp_path: Path, uncertain: bool, code: str,
+) -> None:
+    f = Fixture(tmp_path)
+    f.bootstrap_error = WindowsBootstrapError(code, uncertain=uncertain)
+    with pytest.raises(ProjectCreateError) as failure:
+        f.create()
+    assert failure.value.cause_code == code
+    assert failure.value.uncertain is True
+    active = read_active(f.profile)
+    assert active is not None and active["phase"] == "recovery_required"
+    assert active["dispatch_started"] is uncertain
+    before = creation_receipts(f.profile)
+    f.bootstrap_error = None
+    with pytest.raises(ProjectCreateError) as replay:
+        f.create()
+    assert replay.value.cause_code == code
+    assert creation_receipts(f.profile) == before
+    assert read_active(f.profile) == active
+    assert f.calls.count("create") == f.calls.count("bootstrap") == 1
+    assert "get_current_project" not in f.calls
+
+
 def test_bootstrap_unknown_error_keeps_dispatch_owned(tmp_path: Path) -> None:
     f = Fixture(tmp_path)
     f.lost_bootstrap_ack = True
@@ -277,6 +304,30 @@ def test_bootstrap_unknown_error_keeps_dispatch_owned(tmp_path: Path) -> None:
     f.lost_bootstrap_ack = False
     assert f.create()["persisted"] is True
     assert f.calls.count("create") == f.calls.count("bootstrap") == 1
+
+
+def test_new_hidden_adapter_recovers_bridge_with_original_create_key_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    f = Fixture(tmp_path)
+    f.bootstrap_error = WindowsBootstrapError("BACKGROUND_SCRIPT_ACTION_UNAVAILABLE")
+    with pytest.raises(ProjectCreateError):
+        f.create()
+    original = read_active(f.profile)
+    receipt_before = next(iter(creation_receipts(f.profile).values()))
+    monkeypatch.setattr(f, "hidden_script_revision", lambda: "d" * 64, raising=False)
+    f.bootstrap_error = None
+    assert f.create()["persisted"] is True
+    active = read_active(f.profile)
+    assert active is not None and original is not None
+    assert active["generation"] == original["generation"]
+    receipt = next(iter(creation_receipts(f.profile).values()))
+    assert receipt["key_hash"] == receipt_before["key_hash"]
+    assert receipt["native_binding"] == receipt_before["native_binding"]
+    assert f.calls.count("create") == 1 and f.calls.count("bootstrap") == 2
+    before = list(f.calls)
+    assert f.create()["replayed"] is True
+    assert f.calls == before
 
 
 def test_definite_bridge_refusal_does_not_retry_in_another_project(

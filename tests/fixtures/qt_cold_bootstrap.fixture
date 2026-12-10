@@ -1,0 +1,99 @@
+"""Owned Qt fixture; refuses to run on the user's input desktop."""
+import ctypes
+import json
+import os
+import sys
+from ctypes import wintypes as w
+from pathlib import Path
+
+u = ctypes.WinDLL('user32', use_last_error=True)
+k = ctypes.WinDLL('kernel32', use_last_error=True)
+u.GetThreadDesktop.argtypes = [w.DWORD]
+u.GetThreadDesktop.restype = w.HANDLE
+u.GetUserObjectInformationW.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD)]
+desktop_name = ctypes.create_unicode_buffer(256)
+needed = w.DWORD()
+if not u.GetUserObjectInformationW(u.GetThreadDesktop(k.GetCurrentThreadId()), 2,
+    desktop_name, ctypes.sizeof(desktop_name), ctypes.byref(needed)):
+    raise ctypes.WinError(ctypes.get_last_error())
+if not desktop_name.value.startswith('ResolveBootstrapTest-'):
+    raise RuntimeError('Refusing Qt on desktop: '+repr(desktop_name.value))
+
+from PyQt5.QtCore import QTimer, Qt
+from PyQt5.QtWidgets import QApplication, QMainWindow
+
+state_path, marker_path, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+assert mode in {'success', 'missing', 'duplicate', 'disabled', 'pause', 'generic_title', 'scaled'}
+u.GetForegroundWindow.restype = w.HWND
+u.GetDpiForWindow.argtypes = [w.HWND]
+u.GetDpiForWindow.restype = w.UINT
+u.GetActiveWindow.restype = w.HWND
+u.SetActiveWindow.argtypes = [w.HWND]
+u.SetActiveWindow.restype = w.HWND
+k.GetCurrentProcess.restype = w.HANDLE
+k.GetProcessTimes.argtypes = [w.HANDLE] + [ctypes.POINTER(w.FILETIME)] * 4
+times = [w.FILETIME() for _ in range(4)]
+assert k.GetProcessTimes(k.GetCurrentProcess(), *[ctypes.byref(v) for v in times])
+ticks = ((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime) + 504911232000000000
+
+app = QApplication([])
+main = QMainWindow()
+main.setWindowTitle('Resolve' if mode == 'generic_title' else 'DaVinci Resolve - Cold bootstrap fixture')
+main.resize(400, 250)
+workspace = main.menuBar().addMenu('&Workspace')
+other = QMainWindow()
+other.setWindowTitle('Owned inactive-desktop companion')
+main.show()
+other.show()
+if mode == 'generic_title':
+    u.SetWindowTextW.argtypes = [w.HWND, w.LPCWSTR]
+    assert u.SetWindowTextW(int(main.winId()), 'DaVinci Resolve - Cold bootstrap fixture')
+menus = [workspace]
+calls = 0
+focus_probe = {}
+
+def launch():
+    global calls
+    calls += 1
+    marker_path.write_text(json.dumps(dict(calls=calls,
+        visible_menus=sum(m.isVisible() for m in menus),
+        focus_probe=focus_probe,
+        foreground=u.GetForegroundWindow() or 0)), encoding='utf-8')
+    if mode == 'pause':
+        import time
+        time.sleep(.7)
+
+def populate_utility(menu):
+    menu.clear()
+    if mode == 'missing':
+        return
+    action = menu.addAction('Resolve Agent Marker')
+    action.triggered.connect(launch, Qt.DirectConnection)
+    if mode == 'disabled':
+        action.setEnabled(False)
+    if mode == 'duplicate':
+        menu.addAction('Resolve Agent Marker.lua')
+
+def populate_scripts(menu):
+    menu.clear()
+    utility = menu.addMenu('Utility')
+    menus.append(utility)
+    utility.aboutToShow.connect(lambda: populate_utility(utility), Qt.DirectConnection)
+
+def populate_workspace():
+    focus_probe['before'] = u.GetActiveWindow()
+    u.SetActiveWindow(int(main.winId()))
+    focus_probe['after'] = u.GetActiveWindow()
+    workspace.clear()
+    scripts = workspace.addMenu('Scripts')
+    menus.append(scripts)
+    scripts.aboutToShow.connect(lambda: populate_scripts(scripts), Qt.DirectConnection)
+
+workspace.aboutToShow.connect(populate_workspace, Qt.DirectConnection)
+state_path.write_text(json.dumps(dict(pid=os.getpid(), hwnd=int(main.winId()),
+    dpi=u.GetDpiForWindow(int(main.winId())), ratio=main.devicePixelRatioF(),
+    qt_title=main.windowTitle(),
+    ticks=ticks, foreground=u.GetForegroundWindow() or 0,
+    initial_workspace_actions=len(workspace.actions()), desktop=desktop_name.value)), encoding='utf-8')
+QTimer.singleShot(20000, app.quit)
+app.exec_()

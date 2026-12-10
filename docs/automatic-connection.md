@@ -36,11 +36,43 @@ When the bound editor is minimized, the enabled automatic Windows bootstrap
 restores it once with `SW_SHOWNOACTIVATE`, without a separate restore approval.
 It does not send mouse/keyboard input or call a foreground/focus API. The driver
 checks the original PID, process start time, executable, HWND, window caption,
-modal state and managed script hash again before dispatch. It captures the
-foreground HWND before restoration and checks it through restoration and script
-dispatch. A changed or unavailable foreground, failed restoration, modal dialog
-or changed process/window refuses further dispatch. Failure after the script
-dispatch boundary remains uncertain and is reconciled from native evidence.
+modal state and managed script hash again before dispatch. Every background
+attempt, including normal and maximized windows, captures the foreground HWND
+and subscribes to foreground events. A transient focus change remains a failure
+even if focus returns before the final snapshot. The observer is disposed on
+success and failure; it never restores focus or blocks the user's input.
+
+The background path does **not** expand or show Workspace, Scripts or Utility
+menus. It reuses an exposed fixed script leaf when available. For cold menus on
+Windows x64 with Qt 5.15.2, the bundled native adapter prepares the hidden leaf
+on the existing GUI thread: it emits only the fixed menus' `aboutToShow` signals
+and lays out the hidden menu. A thread-scoped Windows hook delivers a fixed,
+nonce-bound request to the original HWND, PID and process creation time. The
+helper accepts no source text, method selectors or user-supplied coordinates.
+Both native DLLs have pinned SHA-256 hashes and a binding to their bundled source.
+The host holds their files against replacement while using them; the host shim
+has no Qt imports and loads its fixed worker only inside the target process.
+
+A local CBT guard denies activation/focus requests on that GUI thread only
+during synchronous hidden-menu preparation. It consumes no mouse or keyboard
+input and does not lock input globally or correct foreground focus afterward.
+Preparation never invokes a script or a project API. The host then obtains the
+exact enabled script leaf through MSAA hit-testing, verifies its identity and
+uses the existing asynchronous accessibility action once. The native hook is
+detached before script dispatch. Unsupported Qt versions, ambiguous/disabled
+leaves, unexpected popups and identity changes refuse without activating menus.
+
+Foreground, observer and script-action refusals leave the generation in
+`recovery_required`. Focus failures and uncertain script dispatch remain fenced.
+An old `BACKGROUND_SCRIPT_ACTION_UNAVAILABLE` refusal with definite
+`dispatch_started=false` and no native startup evidence permits one audited
+bridge-start retry per verified adapter revision. It preserves the generation,
+session, runtime, original project operation key and receipts; a bounded audit
+records each attempt. All SDK owners, runtime history and native receipts are
+audited under the existing operation lock before retry. Unknown writes still
+block recovery. A second missing-leaf refusal under the same revision does not
+dispatch again. Project creation uses this same recovery without resubmitting
+its native Create operation. No other editing operation is retried by bootstrap.
 
 Qt may report the generic UIA name `Resolve` for a minimized editor. Inspection
 reads the native caption on the same process-owned HWND to recover its project
@@ -52,9 +84,17 @@ The restore primitive follows Microsoft's
 [`SW_SHOWNOACTIVATE` contract](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow).
 Offline regression tests cover the dispatch guards, and a private owned Win32
 fixture on a private, never switched desktop verifies restoration without
-foreground change. This is not an
-end-to-end acceptance test against a running Resolve; that check remains pending
-for the integrated adapter. The test suite does not restore or modify Resolve.
+foreground change. PR39's integrated live check subsequently restored the editor
+but observed focus loss during bootstrap. The revised adapter has native proof
+in an owned Qt 5.15.2 process on a private, never switched Windows desktop:
+initially empty lazy menus, generic Qt title with a specific Win32 caption,
+150% scaling, blocked activation during preparation, one accessibility dispatch,
+no popup display and rejection of a second invocation. Missing, duplicate and
+disabled leaves refuse before dispatch. The child checks its actual desktop
+before importing Qt or creating a window. These tests do not establish native
+acceptance in Resolve; that remains pending after merged-main deployment.
+They do not restore or modify the working Resolve. A fresh correlated Lua/native
+project response is still required before MCP reports a live connection.
 
 ## Configuration
 

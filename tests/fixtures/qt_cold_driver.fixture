@@ -1,0 +1,27 @@
+﻿param($StateFile,$AssetDirectory,$SourceFile)
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+Add-Type -ReferencedAssemblies Accessibility -Path $SourceFile
+$state=Get-Content -LiteralPath $StateFile -Raw|ConvertFrom-Json
+$dll=Join-Path $AssetDirectory 'ResolveQtBootstrap.dll'
+$worker=Join-Path $AssetDirectory 'ResolveQtWorker.dll'
+function NativeHash($path) {
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try { return ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($path)))).Replace('-','').ToLowerInvariant() }
+ finally {$sha.Dispose()}
+}
+$hash=NativeHash $dll
+$workerHash=NativeHash $worker
+$action=[BootstrapQtMarkerAction]::new($dll,$hash,$workerHash,[long]$state.hwnd,
+    [uint32]$state.pid,[uint64]$state.ticks,[uint64]$state.foreground)
+try {
+ $action.PrepareHiddenAction()
+ $startedBeforeInvoke=[IO.File]::Exists((Join-Path (Split-Path -Parent $StateFile) 'called.json'))
+ $action.Invoke()
+ $replay=$null
+ try {$action.Invoke()}catch{$replay=$_.Exception.Message}
+ @{ok=$true;dispatched=$action.DispatchStarted;replay=$replay;
+   started_before_invoke=$startedBeforeInvoke;blocked=$action.BlockedActivations}|ConvertTo-Json -Compress
+} catch {
+ @{ok=$false;dispatched=$action.DispatchStarted;error=$_.Exception.Message}|ConvertTo-Json -Compress
+} finally {$action.Dispose()}

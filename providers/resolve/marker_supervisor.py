@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import stat
 import threading
 import time
@@ -48,6 +49,70 @@ PHASES = frozenset(
     }
 )
 STATUS_PHASES = PHASES | {"disabled", "operation_busy", "dispatch_retry_wait"}
+BACKGROUND_BOOTSTRAP_REFUSALS = frozenset({
+    "BACKGROUND_FOCUS_CHANGED", "BACKGROUND_FOREGROUND_UNAVAILABLE",
+    "BACKGROUND_FOCUS_MONITOR_UNAVAILABLE", "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE",
+    "BACKGROUND_MENU_EXPANSION_FORBIDDEN",
+    "MENU_ITEM_AMBIGUOUS",
+    "SCRIPT_ACCESSIBILITY_UNAVAILABLE", "SCRIPT_ACCESSIBILITY_CHANGED",
+    "SCRIPT_ACCESSIBILITY_AMBIGUOUS", "SCRIPT_DEFAULT_ACTION_UNAVAILABLE",
+    "BACKGROUND_QT_UNAVAILABLE", "BACKGROUND_QT_UI_CHANGED",
+    "BACKGROUND_ACTIVATION_GUARD_UNAVAILABLE", "QT_BOOTSTRAP_UNVERIFIED",
+    "QT_BOOTSTRAP_CLEANUP_FAILED",
+})
+
+
+def hidden_bootstrap_retry_revision(
+    active: dict[str, Any], adapter: Any,
+) -> str | None:
+    """Allow a new verified implementation only after a definite missing leaf.
+
+    No focus violation, uncertain dispatch, previous native proof, or repeated
+    attempt with the same revision is eligible. The locked writer audits all
+    native/SDK evidence again before changing this generation's startup phase.
+    """
+    if (
+        active.get("phase") != "recovery_required"
+        or active.get("last_error") != "BACKGROUND_SCRIPT_ACTION_UNAVAILABLE"
+        or active.get("dispatch_started") is not False
+        or active.get("last_native_project") is not None
+        or active.get("last_native_verified_at") is not None
+    ):
+        return None
+    revision_reader = getattr(adapter, "hidden_script_revision", None)
+    if not callable(revision_reader):
+        return None
+    revision = revision_reader()
+    if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{64}", revision):
+        return None
+    history = _hidden_bootstrap_history(active)
+    if len(history) >= 8 or any(item["revision"] == revision for item in history):
+        return None
+    return revision
+
+
+def _hidden_bootstrap_history(active: dict[str, Any]) -> list[dict[str, Any]]:
+    """Validate the bounded audit of same-generation pre-dispatch recovery."""
+    value = active.get("hidden_bootstrap_recoveries", [])
+    if not isinstance(value, list) or len(value) > 8:
+        raise SupervisorError("INVALID_HIDDEN_BOOTSTRAP_HISTORY")
+    revisions = set()
+    for item in value:
+        if (
+            not isinstance(item, dict)
+            or set(item) != {"revision", "at", "previous_prepared_at"}
+            or not isinstance(item["revision"], str)
+            or not re.fullmatch("[0-9a-f]{64}", item["revision"])
+            or item["revision"] in revisions
+            or any(
+                type(item[key]) not in {int, float}
+                or not math.isfinite(item[key]) or item[key] < 0
+                for key in ("at", "previous_prepared_at")
+            )
+        ):
+            raise SupervisorError("INVALID_HIDDEN_BOOTSTRAP_HISTORY")
+        revisions.add(item["revision"])
+    return value
 
 
 class SupervisorError(RuntimeError):
@@ -308,6 +373,7 @@ def _snapshot(profile: Profile, value: dict[str, Any]) -> dict[str, Any]:
         or type(value.get("dispatch_started")) is not bool
     ):
         raise SupervisorError("INVALID_ACTIVE_GENERATION")
+    _hidden_bootstrap_history(value)
     root = _runtime(profile, value.get("runtime"))
     metadata = _json(root / "session.json")
     from providers.resolve.marker_transport import validate_marker_metadata
@@ -474,6 +540,43 @@ class Supervisor:
             raise SupervisorError("INVALID_GENERATION_JOURNAL")
         atomic_json(directory / f"{active['generation']}.json", active)
         atomic_json(self.profile.state_directory / "active.json", active)
+
+    def resume_hidden_bootstrap(
+        self, active: dict[str, Any], *, adapter: Any | None = None,
+    ) -> bool:
+        """Resume only an audited missing-leaf refusal, retaining its generation.
+
+        Call under the existing operation lock. This never opens/creates a
+        project or rotates a runtime; SDK unknown-write fences still apply.
+        """
+        revision = hidden_bootstrap_retry_revision(
+            active, self.adapter if adapter is None else adapter,
+        )
+        if revision is None:
+            return False
+        root = _runtime(self.profile, active["runtime"])
+        evidence = inspect_startup(root)
+        if (
+            evidence["metadata_status"] != "valid"
+            or evidence["native_start_evidence"] != "not_observed"
+            or evidence["terminal"]
+        ):
+            return False
+        self._audit_rotation()
+        previous = active.get("prepared_at")
+        if (
+            not isinstance(previous, (int, float)) or isinstance(previous, bool)
+            or not math.isfinite(previous)
+        ):
+            raise SupervisorError("INVALID_PREPARATION_TIME")
+        now = self.clock()
+        active["hidden_bootstrap_recoveries"] = [
+            *_hidden_bootstrap_history(active),
+            {"revision": revision, "at": now, "previous_prepared_at": previous},
+        ]
+        active.update(phase="prepared", prepared_at=now, dispatch_started_at=None)
+        self._save(active)
+        return True
 
     def _audit_rotation(self) -> list[Path]:
         """Retire validated expired reads; preserve all uncertain write fences."""
@@ -729,6 +832,8 @@ class Supervisor:
             return self._status("recovery_required", reason=active["last_error"])
         if active["phase"] == "connected":
             return self._status("connected", generation=active["generation"])
+        if active["phase"] == "recovery_required":
+            self.resume_hidden_bootstrap(active)
         if active["phase"] in {
             "dispatch_unverified",
             "dispatch_failed",
@@ -766,6 +871,16 @@ class Supervisor:
                     )
             except (OSError, ValueError, RuntimeError) as error:
                 reason = str(getattr(error, "code", type(error).__name__))[:128]
+                if reason in BACKGROUND_BOOTSTRAP_REFUSALS:
+                    # Restoration may already have changed the window state.
+                    # Never rearm the same generation through a normal-window
+                    # attempt, or erase a focus violation after native success.
+                    active.update(
+                        phase="recovery_required", last_error=reason,
+                        dispatch_started=getattr(error, "uncertain", True) is not False,
+                    )
+                    self._save(active)
+                    return self._status("recovery_required", reason=reason)
                 if getattr(error, "uncertain", True) is False:
                     active.update(
                         phase="prepared",

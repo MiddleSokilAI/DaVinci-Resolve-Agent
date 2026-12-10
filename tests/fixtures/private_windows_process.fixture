@@ -1,0 +1,67 @@
+"""Actual Win32 desktop binding; subprocess.STARTUPINFO ignores lpDesktop."""
+import ctypes
+import os
+import subprocess
+from ctypes import wintypes as w
+from pathlib import Path
+
+k=ctypes.WinDLL('kernel32',use_last_error=True)
+u=ctypes.WinDLL('user32',use_last_error=True)
+u.GetProcessWindowStation.restype=w.HANDLE
+u.GetUserObjectInformationW.argtypes=[w.HANDLE,ctypes.c_int,ctypes.c_void_p,w.DWORD,ctypes.POINTER(w.DWORD)]
+def station_name():
+    name=ctypes.create_unicode_buffer(256);needed=w.DWORD()
+    if not u.GetUserObjectInformationW(u.GetProcessWindowStation(),2,name,ctypes.sizeof(name),ctypes.byref(needed)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return name.value
+class Startup(ctypes.Structure):
+    _fields_=[('cb',w.DWORD),('reserved',w.LPWSTR),('desktop',w.LPWSTR),('title',w.LPWSTR),
+        ('x',w.DWORD),('y',w.DWORD),('width',w.DWORD),('height',w.DWORD),
+        ('charsX',w.DWORD),('charsY',w.DWORD),('fill',w.DWORD),('flags',w.DWORD),
+        ('show',w.WORD),('reserved2Size',w.WORD),('reserved2',ctypes.c_void_p),
+        ('stdin',w.HANDLE),('stdout',w.HANDLE),('stderr',w.HANDLE)]
+class Info(ctypes.Structure):
+    _fields_=[('process',w.HANDLE),('thread',w.HANDLE),('pid',w.DWORD),('tid',w.DWORD)]
+k.CreateProcessW.argtypes=[w.LPCWSTR,w.LPWSTR,ctypes.c_void_p,ctypes.c_void_p,w.BOOL,w.DWORD,ctypes.c_void_p,w.LPCWSTR,ctypes.POINTER(Startup),ctypes.POINTER(Info)]
+k.CreateProcessW.restype=w.BOOL
+k.WaitForSingleObject.argtypes=[w.HANDLE,w.DWORD]
+k.GetExitCodeProcess.argtypes=[w.HANDLE,ctypes.POINTER(w.DWORD)]
+k.CloseHandle.argtypes=[w.HANDLE]
+k.TerminateProcess.argtypes=[w.HANDLE,w.UINT]
+k.CreateFileW.argtypes=[w.LPCWSTR,w.DWORD,w.DWORD,ctypes.c_void_p,w.DWORD,w.DWORD,w.HANDLE]
+k.CreateFileW.restype=w.HANDLE
+k.SetHandleInformation.argtypes=[w.HANDLE,w.DWORD,w.DWORD]
+
+class PrivateProcess:
+    def __init__(self,args,desktop,log,env=None):
+        if not desktop.startswith('ResolveBootstrapTest-'):
+            raise ValueError('A private test desktop is mandatory')
+        self.log=Path(log)
+        output=k.CreateFileW(str(self.log),0x40000000,1,None,2,0x80,None)
+        if output==ctypes.c_void_p(-1).value:raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if not k.SetHandleInformation(output,1,1):raise ctypes.WinError(ctypes.get_last_error())
+            startup=Startup();startup.cb=ctypes.sizeof(startup)
+            startup.desktop=station_name()+'\\'+desktop
+            startup.flags=0x101;startup.show=0;startup.stdout=output;startup.stderr=output
+            command=ctypes.create_unicode_buffer(subprocess.list2cmdline([str(a) for a in args]))
+            environment=None
+            if env is not None:
+                environment=ctypes.create_unicode_buffer('\0'.join(f'{name}={value}' for name,value in sorted(env.items()))+'\0\0')
+            self.info=Info()
+            if not k.CreateProcessW(str(args[0]),command,None,None,True,0x08000000|0x400,
+                environment,None,ctypes.byref(startup),ctypes.byref(self.info)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            k.CloseHandle(self.info.thread)
+        finally:k.CloseHandle(output)
+    def poll(self):
+        code=w.DWORD()
+        if not k.GetExitCodeProcess(self.info.process,ctypes.byref(code)):raise ctypes.WinError(ctypes.get_last_error())
+        return None if code.value==259 else code.value
+    def wait(self,timeout):
+        if k.WaitForSingleObject(self.info.process,int(timeout*1000))==258:raise TimeoutError('Owned fixture timeout')
+        return self.poll()
+    def close(self):
+        if self.poll() is None:
+            k.TerminateProcess(self.info.process,1);self.wait(5)
+        k.CloseHandle(self.info.process)

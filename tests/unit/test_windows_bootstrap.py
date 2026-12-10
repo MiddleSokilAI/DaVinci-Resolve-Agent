@@ -184,7 +184,7 @@ def driver(
                 menu_path=["Workspace", "Scripts", "Utility", "Resolve Agent Marker"],
                 minimized_restored=restored,
             )
-            if restored and payload.get("background_only"):
+            if payload.get("background_only"):
                 result.update(foreground_before=789, foreground_after=789)
         result.update(state.get("changes", {}))
         for field in state.get("remove_fields", []):
@@ -1007,16 +1007,20 @@ def test_background_dispatch_sends_fixed_mode_with_guarded_restore(
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("window_state", ["normal", "maximized", "minimized"])
 @pytest.mark.parametrize("fault", ["missing", "changed", "bool", "zero", "overflow",
                                   "still-minimized", "identity"])
 def test_background_restore_requires_exact_foreground_and_restored_window_evidence(
     runtime: tuple[Path, Path],
     driver: tuple[list[dict[str, Any]], dict[str, Any]],
     fault: str,
+    window_state: str,
 ) -> None:
     root, _ = runtime
     calls, state = driver
-    target = process(window_state="normal")
+    target = process(
+        window_state="normal" if window_state == "minimized" else window_state
+    )
     changes: dict[str, Any] = {"foreground_after": {
         "missing": None, "changed": 999, "bool": True, "zero": 0,
         "overflow": 0x8000000000000000,
@@ -1031,7 +1035,7 @@ def test_background_restore_requires_exact_foreground_and_restored_window_eviden
         state["remove_fields"] = ["foreground_after"]
     with pytest.raises(WindowsBootstrapError, match="UNVERIFIED_RESPONSE") as error:
         WindowsBootstrapAdapter(enabled=True).invoke_managed_marker(
-            root, process(window_state="minimized"), background_only=True
+            root, process(window_state=window_state), background_only=True
         )
     assert error.value.uncertain is True
     assert len(calls) == 1
@@ -1052,7 +1056,7 @@ def test_background_restore_accepts_original_maximized_placement(
     assert len(calls) == 1
 
 
-def test_background_submenu_falls_back_to_invoke_only_if_expand_unavailable() -> None:
+def test_background_submenu_never_falls_back_to_invoke() -> None:
     result = _offline_powershell(r"""
         Add-Type -AssemblyName UIAutomationClient;
         $script:BackgroundOnly=$true; $script:Calls=0;
@@ -1069,13 +1073,17 @@ def test_background_submenu_falls_back_to_invoke_only_if_expand_unavailable() ->
             $invoke|Add-Member ScriptMethod Invoke {$script:Calls++};
             $output.Value=$invoke; return $true
         };
-        Expand-BootstrapMenu $item;
+        $errorCode=$null;
+        try {Expand-BootstrapMenu $item}catch{$errorCode=$_.Exception.Message}
+        if($errorCode -cne 'BSUI_BACKGROUND_MENU_EXPANSION_FORBIDDEN'){
+            throw 'Missing refusal'
+        }
         @{calls=$script:Calls}|ConvertTo-Json -Compress
     """)
-    assert result["calls"] == 1
+    assert result["calls"] == 0
 
 
-def test_background_submenu_expands_without_forcing_foreground() -> None:
+def test_background_submenu_never_expands_even_with_accessibility_pattern() -> None:
     result = _offline_powershell(r"""
         Add-Type -AssemblyName UIAutomationClient;
         $script:BackgroundOnly=$true; $script:Calls=0;
@@ -1094,10 +1102,14 @@ def test_background_submenu_expands_without_forcing_foreground() -> None:
             $expand|Add-Member ScriptMethod Expand {$script:Calls++};
             $output.Value=$expand; return $true
         };
-        Expand-BootstrapMenu $item;
+        $errorCode=$null;
+        try {Expand-BootstrapMenu $item}catch{$errorCode=$_.Exception.Message}
+        if($errorCode -cne 'BSUI_BACKGROUND_MENU_EXPANSION_FORBIDDEN'){
+            throw 'Missing refusal'
+        }
         @{calls=$script:Calls}|ConvertTo-Json -Compress
     """)
-    assert result["calls"] == 1
+    assert result["calls"] == 0
 
 
 def test_fixed_msaa_policy_compiles_and_rejects_other_actions_without_ui() -> None:
@@ -1116,6 +1128,7 @@ def test_fixed_msaa_policy_compiles_and_rejects_other_actions_without_ui() -> No
             @('Resolve Agent Marker',12,1,'Execute'),
             @('Resolve Agent Marker',12,32768,'Execute'),
             @('Resolve Agent Marker',12,65536,'Execute'),
+            @('Resolve Agent Marker',12,1073741824,'Execute'),
             @('Resolve Agent Marker',12,0,'Open')
         )){
             try {[BootstrapMarkerAction]::ValidateSnapshot(
@@ -1124,7 +1137,7 @@ def test_fixed_msaa_policy_compiles_and_rejects_other_actions_without_ui() -> No
         }
         @{accepted=$accepted;refused=$refused}|ConvertTo-Json -Compress
     """)
-    assert result == {"accepted": 3, "refused": 6}
+    assert result == {"accepted": 3, "refused": 7}
 
 
 @pytest.mark.parametrize("fault", ["none", "selection", "dispatch"])
@@ -1140,12 +1153,19 @@ def test_background_dispatch_selects_one_msaa_action_and_never_retries(
         }
         function Get-BootstrapWindowState {param($Item) return 'normal'}
         function Get-BootstrapScriptHash {return 'verified-hash'}
+        function Get-BootstrapForegroundHandle {return 789}
+        function New-BootstrapFocusGuard {
+            $guard=[pscustomobject]@{Foreground=[IntPtr]::new(789)};
+            $guard|Add-Member ScriptMethod Check {};
+            $guard|Add-Member ScriptMethod Dispose {};
+            return $guard
+        }
         function Activate-BootstrapWindow {throw 'Forced foreground used'}
         function Find-BootstrapMenuItem {
             param($Names,$Optional)
-            if(!$Optional){return [pscustomobject]@{}}
+            return [pscustomobject]@{}
         }
-        function Expand-BootstrapMenu {param($Item)}
+        function Expand-BootstrapMenu {throw 'Background must not expand a menu'}
         function Get-BootstrapMarkerAction {
             param($Item)
             if($script:Fault -eq 'selection'){throw 'selection refused'}
