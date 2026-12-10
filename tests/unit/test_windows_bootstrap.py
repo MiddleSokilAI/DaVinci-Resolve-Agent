@@ -1166,6 +1166,8 @@ def test_background_dispatch_selects_one_msaa_action_and_never_retries(
             return [pscustomobject]@{}
         }
         function Expand-BootstrapMenu {throw 'Background must not expand a menu'}
+        # This test isolates the retained MSAA fallback, not the native Qt path.
+        function Get-BootstrapQtAction {throw 'BSUI_BACKGROUND_QT_UNAVAILABLE'}
         function Get-BootstrapMarkerAction {
             param($Item)
             if($script:Fault -eq 'selection'){throw 'selection refused'}
@@ -1182,7 +1184,13 @@ def test_background_dispatch_selects_one_msaa_action_and_never_retries(
                 expected_process=[pscustomobject]@{pid=123;window_state='normal'};
                 expected_sha256='verified-hash'
             });
-        } catch {if($script:Fault -eq 'none'){throw}}
+        } catch {
+            if($script:Fault -eq 'none'){throw}
+            if($script:Fault -eq 'selection' -and
+               $_.Exception.Message -ne 'selection refused'){throw}
+            if($script:Fault -eq 'dispatch' -and
+               $_.Exception.Message -notmatch '\buncertain action\b'){throw}
+        }
         @{calls=$script:Calls;dispatch_started=$script:DispatchStarted}|
             ConvertTo-Json -Compress
     """, fault)
