@@ -2,9 +2,9 @@
 #include "BootstrapProtocol.h"
 namespace {
 #pragma data_seg(".ragent")
-NativeRequest request = {1,0,0,0,0,0,0,0};
+NativeRequest request = {2,0,0,0,0,0,0,0};
 volatile LONG state = 0;
-NativeResult selection = {0,0,0,0,0};
+NativeResult selection = {0,0};
 #pragma data_seg()
 #pragma comment(linker, "/SECTION:.ragent,RWS")
 LONG runWorker() {
@@ -41,12 +41,12 @@ LONG runWorker() {
 }
 extern "C" __declspec(dllexport) const char* ResolveAgentSourceSha() { return RESOLVE_AGENT_SOURCE_SHA; }
 extern "C" __declspec(dllexport) BOOL ResolveAgentPrepare(
-    ULONGLONG window,DWORD pid,ULONGLONG ticks,ULONGLONG foreground,ULONGLONG ticket) {
-    if (!window || !pid || !ticks || !ticket ||
+    ULONGLONG window,DWORD pid,ULONGLONG ticks,ULONGLONG foreground,ULONGLONG ticket,DWORD operation) {
+    if (!window || !pid || !ticks || !ticket || operation>1 ||
         InterlockedCompareExchange(&state,4,0)!=0) return FALSE;
     DWORD owner=0;
     DWORD thread=GetWindowThreadProcessId(reinterpret_cast<HWND>(window),&owner);
-    request=NativeRequest{1,pid,thread,0,window,ticks,foreground,ticket};
+    request=NativeRequest{2,pid,thread,operation,window,ticks,foreground,ticket};
     selection=NativeResult{};
     if (!thread || owner!=pid || !nativeIdentity(request)) {state=0;return FALSE;}
     InterlockedExchange(&state,Prepared);return TRUE;
@@ -65,7 +65,7 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK ResolveAgentBootstrapHook(int 
     if (code>=0 && lp && InterlockedCompareExchange(&state,Prepared,Prepared)==Prepared &&
         GetCurrentProcessId()==request.process && GetCurrentThreadId()==request.thread) {
         const CWPSTRUCT* call=reinterpret_cast<const CWPSTRUCT*>(lp);
-        if (call->message==RegisterWindowMessageW(L"ResolveAgent.FixedQtBootstrap.v1") &&
+        if (call->message==RegisterWindowMessageW(L"ResolveAgent.FixedQtBootstrap.v2") &&
             reinterpret_cast<ULONGLONG>(call->hwnd)==request.window && call->wParam==request.nonce &&
             call->lParam==static_cast<LPARAM>(~request.nonce) &&
             InterlockedCompareExchange(&state,Running,Prepared)==Prepared) {

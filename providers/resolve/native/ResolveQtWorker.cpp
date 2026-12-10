@@ -119,28 +119,17 @@ void prepareMarker() {
                                       QStringLiteral("Resolve Agent Marker.lua"));
     if (script->menu() || script->isSeparator()) throw MenuUnavailable;
     unchanged();
-    // Materialize/layout only the hidden QMenu, never show it. The host obtains
-    // the fixed leaf through MSAA hit-testing and retains the existing guarded
-    // asynchronous accessibility invocation. No script runs inside this DLL.
-    scripts->ensurePolished();
-    if (!scripts || !script) throw UnexpectedUi;
-    scripts->adjustSize();
-    if (!scripts || !script) throw UnexpectedUi;
-    HWND menu = reinterpret_cast<HWND>(scripts->winId());
-    if (!scripts || !script) throw UnexpectedUi;
-    DWORD owner = 0;
-    if (GetWindowThreadProcessId(menu, &owner) != context.thread || owner != context.process)
-        throw Identity;
-    const QRect rect = scripts->actionGeometry(script.data());
-    if (!rect.isValid() || scripts->isVisible()) throw UnexpectedUi;
-    const QPoint point = rect.center();
-    const qreal ratio = scripts->devicePixelRatioF();
-    POINT physical{qRound(point.x() * ratio), qRound(point.y() * ratio)};
-    if (!ClientToScreen(menu, &physical)) throw NativeFault;
-    unchanged();
     selection.ready = 1;
-    selection.menuWindow = reinterpret_cast<ULONGLONG>(menu);
-    selection.x = physical.x; selection.y = physical.y;
+    if (context.operation == 1) {
+        // The fixed, zero-argument QAction slot belongs to Resolve's existing
+        // Qt5Widgets module. Qt owns the queued meta-call; it retains no callback
+        // or functor from this unloadable worker DLL. Lua can stay resident after
+        // this hook and its activation guard have returned. Never call trigger()
+        // synchronously or enqueue a lambda capturing this module.
+        if (!QMetaObject::invokeMethod(script.data(), "trigger", Qt::QueuedConnection))
+            throw MenuUnavailable;
+        selection.ready = 2;
+    }
 }
 }
 extern "C" __declspec(dllexport) const char* ResolveAgentWorkerSourceSha() {
@@ -148,8 +137,8 @@ extern "C" __declspec(dllexport) const char* ResolveAgentWorkerSourceSha() {
 }
 extern "C" __declspec(dllexport) LONG ResolveAgentPrepareQtMarker(
     const NativeRequest* request, DWORD size, NativeResult* output) {
-    if (!request || !output || size != sizeof(NativeRequest) || request->schema != 1 ||
-        request->reserved || !nativeIdentity(*request) ||
+    if (!request || !output || size != sizeof(NativeRequest) || request->schema != 2 ||
+        request->operation > 1 || !nativeIdentity(*request) ||
         GetCurrentProcessId() != request->process || GetCurrentThreadId() != request->thread)
         return -Identity;
     context = *request; selection = NativeResult{}; cleanupFailed = false;

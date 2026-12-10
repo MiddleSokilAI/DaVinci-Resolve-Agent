@@ -2,7 +2,6 @@
 // coordinates or key sequences. The PowerShell adapter supplies only its own
 // pinned asset and the already verified original process/window identity.
 using System;
-using Accessibility;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -28,9 +27,9 @@ public sealed class BootstrapQtMarkerAction : IDisposable {
     private delegate IntPtr SourceHash();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private delegate bool Prepare(ulong window, uint process, ulong ticks, ulong foreground, ulong nonce);
+    private delegate bool Prepare(ulong window, uint process, ulong ticks, ulong foreground, ulong nonce, uint operation);
     [StructLayout(LayoutKind.Sequential, Pack=8)]
-    private struct Selection { public int ready, blocked; public ulong menu; public int x, y; }
+    private struct Selection { public int ready, blocked; }
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int Status(ulong nonce, out Selection selection);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -46,12 +45,6 @@ public sealed class BootstrapQtMarkerAction : IDisposable {
     private Status status;
     private Release release;
     private bool used, prepared, preparationAttempted, armed, disposed;
-    private IAccessible owner;
-    private object child;
-    private IntPtr menuWindow;
-    [DllImport("oleacc.dll")]
-    private static extern int AccessibleObjectFromWindow(IntPtr window, uint id, ref Guid iid,
-        [MarshalAs(UnmanagedType.Interface)] out object value);
     public bool DispatchStarted { get; private set; }
     public int BlockedActivations { get; private set; }
 
@@ -79,10 +72,6 @@ public sealed class BootstrapQtMarkerAction : IDisposable {
         window=new IntPtr(hwnd); process=pid; ticks=creation; foreground=foregroundWindow;
         uint owner; thread=GetWindowThreadProcessId(window,out owner);
         if(thread==0 || owner!=pid) throw Failure("PROCESS_CHANGED");
-        byte[] random=new byte[8];
-        using(var rng=RandomNumberGenerator.Create()) { rng.GetBytes(random); }
-        nonce=BitConverter.ToUInt64(random,0);
-        if(nonce==0) nonce=1;
         try {
             if(Path.GetFileName(asset)!="ResolveQtBootstrap.dll" ||
                 (File.GetAttributes(asset)&FileAttributes.ReparsePoint)!=0)
@@ -143,70 +132,57 @@ public sealed class BootstrapQtMarkerAction : IDisposable {
     public void PrepareHiddenAction() {
         if(disposed || preparationAttempted) throw Failure("QT_BOOTSTRAP_ALREADY_USED");
         preparationAttempted=true;
+        RunNative(0);
+        prepared=true;
+    }
+
+    private void RunNative(uint operation) {
         uint originalOwner;
         if(GetWindowThreadProcessId(window,out originalOwner)!=thread || originalOwner!=process)
             throw Failure("PROCESS_CHANGED");
-        if(!prepare((ulong)window.ToInt64(),process,ticks,foreground,nonce))
+        // Separate tickets prevent an old preparation message being accepted by
+        // a later dispatch. Neither ticket nor operation is supplied over MCP.
+        byte[] random=new byte[8];
+        using(var rng=RandomNumberGenerator.Create()) { rng.GetBytes(random); }
+        nonce=BitConverter.ToUInt64(random,0);
+        if(nonce==0) nonce=1;
+        if(!prepare((ulong)window.ToInt64(),process,ticks,foreground,nonce,operation))
             throw Failure("QT_BOOTSTRAP_PREPARE_REFUSED");
         armed=true;
         try {
             hook=SetWindowsHookEx(4,Export("ResolveAgentBootstrapHook"),module,thread);
             if(hook==IntPtr.Zero) throw Failure("BACKGROUND_QT_UNAVAILABLE");
-            uint message=RegisterWindowMessage("ResolveAgent.FixedQtBootstrap.v1");
+            uint message=RegisterWindowMessage("ResolveAgent.FixedQtBootstrap.v2");
             if(message==0) throw Failure("BACKGROUND_QT_UNAVAILABLE");
-            // This callback only prepares a hidden fixed leaf. Even a timeout
-            // cannot execute Lua or write a project; dispatch remains false.
+            // Preparation cannot execute Lua. Dispatch queues the fixed Qt slot
+            // once; a timeout after delivery remains uncertain until native
+            // readback, even if the host cannot observe the queue acknowledgement.
             UIntPtr result;
+            DispatchStarted=operation==1;
             IntPtr sent=SendMessageTimeout(window,message,new UIntPtr(nonce),
                 new IntPtr(unchecked((long)~nonce)),2|0x20,timeout,out result);
-            if(sent==IntPtr.Zero) throw Failure("QT_BOOTSTRAP_PREPARE_TIMEOUT");
+            if(sent==IntPtr.Zero) throw Failure(operation==0
+                ? "QT_BOOTSTRAP_PREPARE_TIMEOUT" : "QT_BOOTSTRAP_DISPATCH_TIMEOUT");
             Selection reply;
             int code=status(nonce,out reply);
+            if(code<=-10) DispatchStarted=reply.ready==2;
             if(code!=3) throw Failure(code<=-10 ? NativeCode(code) : "QT_BOOTSTRAP_INVALID_REPLY");
-            BlockedActivations=reply.blocked;
-            if(reply.ready!=1 || reply.menu==0) throw Failure("QT_BOOTSTRAP_INVALID_REPLY");
-            menuWindow=new IntPtr(unchecked((long)reply.menu));
-            uint menuOwner;
-            if(GetWindowThreadProcessId(menuWindow,out menuOwner)!=thread || menuOwner!=process)
-                throw Failure("PROCESS_CHANGED");
-            Guid iid=new Guid("618736e0-3c3d-11cf-810c-00aa00389b71");
-            object root;
-            if(AccessibleObjectFromWindow(menuWindow,0xfffffffcu,ref iid,out root)!=0)
-                throw Failure("SCRIPT_ACCESSIBILITY_UNAVAILABLE");
-            IAccessible accessible=(IAccessible)root;
-            object hit=accessible.accHitTest(reply.x,reply.y);
-            if(hit is IAccessible) { owner=(IAccessible)hit; child=0; }
-            else if(hit is int) { owner=accessible; child=hit; }
-            else throw Failure("SCRIPT_ACCESSIBILITY_UNAVAILABLE");
-            ValidateAction(); prepared=true;
+            BlockedActivations+=reply.blocked;
+            if(reply.ready!=(operation==0 ? 1 : 2)) throw Failure("QT_BOOTSTRAP_INVALID_REPLY");
         } finally { Detach(); }
     }
 
-    private void ValidateAction() {
-        uint mainOwner, menuOwner;
+    private void ValidateIdentity() {
+        uint mainOwner;
         if(GetWindowThreadProcessId(window,out mainOwner)!=thread || mainOwner!=process ||
-            GetWindowThreadProcessId(menuWindow,out menuOwner)!=thread || menuOwner!=process ||
             (ulong)Process.GetProcessById((int)process).StartTime.ToUniversalTime().Ticks!=ticks)
             throw Failure("PROCESS_CHANGED");
-        string name=owner.get_accName(child);
-        int role=Convert.ToInt32(owner.get_accRole(child));
-        int state=Convert.ToInt32(owner.get_accState(child));
-        string action=owner.get_accDefaultAction(child);
-        if(name!="Resolve Agent Marker" && name!="Resolve Agent Marker.lua")
-            throw Failure("SCRIPT_ACCESSIBILITY_CHANGED");
-        // Hidden/offscreen is intentional here. Never accept disabled, popup or
-        // non-menu actions, or any action outside the fixed script identities.
-        if(role!=12 || (state & (1|0x40000000))!=0)
-            throw Failure("SCRIPT_ACCESSIBILITY_UNAVAILABLE");
-        if(action!="Execute" && action!="Press" && action!="\u0412\u0438\u043a\u043e\u043d\u0430\u0442\u0438")
-            throw Failure("SCRIPT_DEFAULT_ACTION_UNAVAILABLE");
     }
 
     public void Invoke() {
         if(disposed || used || !prepared) throw Failure("QT_BOOTSTRAP_ALREADY_USED");
-        used=true; ValidateAction();
-        DispatchStarted=true;
-        owner.accDoDefaultAction(child);
+        used=true; ValidateIdentity();
+        RunNative(1);
     }
 
     private void Detach() {
