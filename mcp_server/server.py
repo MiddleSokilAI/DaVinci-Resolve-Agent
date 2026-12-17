@@ -102,6 +102,11 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
             "The Resolve tools require the one-shot ResolveBridge script to be "
             "launched inside DaVinci Resolve while the request is waiting. "
             "Rough-cut and audio workflows run locally without changing Resolve."
+            " Native errors do not authorize desktop takeover. Never fall back "
+            "to mouse, keyboard, clipboard, window activation or Computer Use. "
+            "Report background unavailability explicitly. For a partial XML "
+            "import keep the original key and use resolve_recover_xml_timeline_import; "
+            "never re-import with a replacement key."
         )
         + OPTIONAL_PROJECT_SUPPORT,
     )
@@ -307,6 +312,105 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
         except (AgentClientError, ValueError) as error:
             return render_tool_error(error)
 
+    async def background_call(
+        action: str,
+        arguments: dict[str, Any],
+        key: str | None,
+        timeout: float,
+    ) -> CallToolResult:
+        try:
+            return render_tool_result(
+                await asyncio.to_thread(
+                    service.resolve_background_operation,
+                    action,
+                    arguments,
+                    idempotency_key=key,
+                    timeout_seconds=timeout,
+                )
+            )
+        except (AgentClientError, ValueError, RuntimeError) as error:
+            return render_tool_error(error)
+
+
+    @server.tool(annotations=WRITE_TOOL)
+    async def resolve_save_project(
+        expected_project_id: str,
+        idempotency_key: str,
+        timeout_seconds: float = 60,
+    ) -> CallToolResult:
+        """Back up and save the exact current project through SDK, without focus."""
+        return await background_call(
+            "save_project",
+            {"expected_project_id": expected_project_id},
+            idempotency_key,
+            timeout_seconds,
+        )
+
+
+    @server.tool(annotations=WRITE_TOOL)
+    async def resolve_export_project_backup(
+        expected_project_id: str,
+        idempotency_key: str,
+        timeout_seconds: float = 60,
+    ) -> CallToolResult:
+        """Export a local DRP under managed backups; no dialog or file overwrite."""
+        return await background_call(
+            "export_project_backup",
+            {"expected_project_id": expected_project_id},
+            idempotency_key,
+            timeout_seconds,
+        )
+
+
+    @server.tool(annotations=WRITE_TOOL)
+    async def resolve_prepare_timeline_review(
+        expected_project_id: str,
+        timeline_id: str,
+        idempotency_key: str,
+        timeout_seconds: float = 60,
+    ) -> CallToolResult:
+        """Select an exact timeline and its first frame, save; no focus or playback."""
+        return await background_call(
+            "prepare_timeline_review",
+            {"expected_project_id": expected_project_id, "timeline_id": timeline_id},
+            idempotency_key,
+            timeout_seconds,
+        )
+
+
+    @server.tool(annotations=READ_ONLY_TOOL)
+    async def resolve_get_audio_channel_mapping(
+        expected_project_id: str,
+        timeline_id: str,
+        timeout_seconds: float = 60,
+    ) -> CallToolResult:
+        """Read track formats and per-clip source routes without selection."""
+        return await background_call(
+            "get_audio_channel_mapping",
+            {"expected_project_id": expected_project_id, "timeline_id": timeline_id},
+            None,
+            timeout_seconds,
+        )
+
+
+    @server.tool(annotations=WRITE_TOOL)
+    async def resolve_recover_xml_timeline_import(
+        original_key: str,
+        reconcile: bool = False,
+        timeout_seconds: float = 120,
+    ) -> CallToolResult:
+        """Read an acknowledged partial import without native writes or bootstrap.
+
+        reconcile=True records terminal failure and archives the acknowledged
+        guard. It never resumes import. Original evidence/key stays intact;
+        packets without native ACKs remain blocked. No desktop fallback.
+        """
+        return await background_call(
+            "recover_xml_timeline_import",
+            {"original_key": original_key, "reconcile": reconcile},
+            None,
+            timeout_seconds,
+        )
     @server.tool(annotations=READ_ONLY_TOOL)
     async def resolve_preview_xml_timeline(
         xml_path: str, name: str, media_roots: list[str]

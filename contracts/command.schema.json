@@ -81,7 +81,12 @@
         "delete_clip",
         "add_marker",
         "prepare_render_job",
-        "start_render_job"
+        "start_render_job",
+        "save_project",
+        "export_project_backup",
+        "prepare_timeline_review",
+        "get_audio_channel_mapping",
+        "recover_xml_timeline_import"
       ]
     },
     "arguments": {
@@ -1268,6 +1273,129 @@
               "expected_project_id": {
                 "type": "string",
                 "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "enum": [
+              "save_project",
+              "export_project_backup"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "expected_project_id"
+            ],
+            "properties": {
+              "expected_project_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "enum": [
+              "prepare_timeline_review",
+              "get_audio_channel_mapping"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "expected_project_id",
+              "timeline_id"
+            ],
+            "properties": {
+              "expected_project_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "timeline_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "enum": [
+              "recover_xml_timeline_import"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "original_key",
+              "reconcile"
+            ],
+            "properties": {
+              "original_key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "reconcile": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "enum": [
+              "save_project",
+              "export_project_backup",
+              "prepare_timeline_review"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "safety": {
+            "properties": {
+              "create_backup": {
+                "const": true
               }
             }
           }

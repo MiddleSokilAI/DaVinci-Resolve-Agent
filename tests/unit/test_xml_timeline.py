@@ -59,6 +59,11 @@ class Media:
     def GetClipProperty(self, key: Any) -> Any:
         return self.path if key == "File Path" else "1000"
 
+    def GetAudioMapping(self) -> str:
+        return json.dumps(
+            dict(embedded_audio_channels=2, linked_audio={}, track_mapping={})
+        )
+
 
 class Timeline(FakeTimeline):
     def __init__(self, identity: str, name: str) -> None:
@@ -68,6 +73,7 @@ class Timeline(FakeTimeline):
             "timelineFrameRate": "30",
             "timelineResolutionWidth": "1920",
             "timelineResolutionHeight": "1080",
+            "timelineDropFrameTimecode": "0",
         }
         self.subtypes = ["mono"]
         self.start = 86400
@@ -116,6 +122,23 @@ class Timeline(FakeTimeline):
 
 class Item(FakeTimelineItem):
     source: Any
+
+    def GetSourceAudioChannelMapping(self) -> str:
+        return getattr(
+            self,
+            "mapping",
+            json.dumps(
+                {
+                    "track_mapping": {
+                        "1": {"type": "Mono", "channel_idx": [1], "mute": False}
+                    }
+                }
+            ),
+        )
+
+    def SetSourceAudioChannelMapping(self, mapping: str) -> bool:
+        self.mapping = mapping
+        return True
 
     def GetMediaPoolItem(self) -> Any:
         return self.source
@@ -166,7 +189,7 @@ class Pool(FakeMediaPool):
         self.append_calls += 1
         result = []
         for r in infos:
-            n = r["endFrame"] - r["startFrame"] + 1
+            n = r["endFrame"] - r["startFrame"]
             item = Item(
                 "item-" + str(len(self.appended)),
                 r["mediaPoolItem"].GetName(),
@@ -385,6 +408,171 @@ def test_unknown_native_write_never_creates_a_second_timeline(tmp_path: Path) ->
     assert native.project.media_pool.creates == 1 and len(native.project.timelines) == 2
     journal = next((tmp_path / "runtime/state/xml-imports").glob("*.json"))
     assert json.loads(journal.read_text())["phase"] == "recovery_required"
+
+
+@pytest.mark.parametrize("duration", [1, 500])
+def test_resolve_212_exclusive_source_end(tmp_path: Path, duration: int) -> None:
+    native, args, client = client_fixture(tmp_path)
+    native.GetVersion = lambda: [21, 2, 0, 6, ""]
+    path = Path(args["xml_path"])
+    text = (
+        path.read_text()
+        .replace("48", str(duration))
+        .replace("<out>55</out>", f"<out>{7 + duration}</out>")
+    )
+    path.write_text(text)
+    args["plan_hash"] = preview(
+        str(path), args["name"], args["media_roots"], (tmp_path,)
+    )["plan_hash"]
+    result = client.request(
+        provider="resolve",
+        action="import_xml_timeline",
+        arguments=args,
+        idempotency_key="one-original-key",
+        create_backup=True,
+    )
+    for item in result["timeline"]["clips"]:
+        assert item["source_in"] == 7
+        assert item["source_end"] == 7 + duration
+        assert item["duration"] == duration
+
+
+def test_22_clip_4k60_stereo_import_crosses_batch_boundary(tmp_path: Path) -> None:
+    import xml.etree.ElementTree as ET
+
+    native, args, client = client_fixture(tmp_path)
+    native.GetVersion = lambda: [21, 2, 0, 6, ""]
+    path = Path(args["xml_path"])
+    doc = ET.fromstring(path.read_bytes())
+    seq = doc.find("sequence")
+    assert seq is not None
+    for rate in seq.findall(".//timebase"):
+        rate.text = "60"
+
+    def node(parent: ET.Element, tag: str) -> ET.Element:
+        result = parent.find(tag)
+        assert result is not None
+        return result
+
+    node(seq, "duration").text = "10980"
+    node(seq, "timecode/frame").text = "216000"
+    track = node(seq, "media/video/track")
+    first = copy.deepcopy(track[0])
+    track.clear()
+    start = 0
+    for duration in [500] + [480] * 20 + [880]:
+        clip = copy.deepcopy(first)
+        for key, value in dict(
+            start=start, end=start + duration, **{"in": 36, "out": 36 + duration}
+        ).items():
+            node(clip, key).text = str(value)
+        track.append(clip)
+        start += duration
+    audio = node(seq, "media/audio/track/clipitem")
+    node(audio, "end").text = "10980"
+    node(audio, "out").text = "10987"
+    for marker in seq.findall("marker"):
+        seq.remove(marker)
+    for frame in range(10):
+        marker = ET.SubElement(seq, "marker")
+        ET.SubElement(marker, "in").text = str(frame * 500)
+        ET.SubElement(marker, "name").text = str(frame)
+    path.write_bytes(ET.tostring(doc, encoding="utf-8"))
+    args["plan_hash"] = preview(
+        str(path), args["name"], args["media_roots"], (tmp_path,)
+    )["plan_hash"]
+    previous = snapshot(native.project.current_timeline)
+    result = client.request(
+        provider="resolve",
+        action="import_xml_timeline",
+        arguments=args,
+        idempotency_key="original-60fps-key",
+        create_backup=True,
+    )
+    actual = result["timeline"]
+    assert actual["start_frame"] == 216000 and actual["end_frame"] == 226980
+    assert len(actual["clips"]) == 23 and len(actual["markers"]) == 10
+    assert actual["clips"][0]["duration"] == 500
+    assert actual["clips"][0]["source_end"] == 536
+    assert actual["clips"][-1]["audio_mapping"]["track_mapping"]["1"] == {
+        "type": "stereo",
+        "channel_idx": [1, 2],
+        "mute": False,
+    }
+    assert native.project.media_pool.append_calls == 3
+    assert snapshot(native.project.current_timeline) == previous
+    replay = client.request(
+        provider="resolve",
+        action="import_xml_timeline",
+        arguments=args,
+        idempotency_key="original-60fps-key",
+        create_backup=True,
+    )
+    assert replay == result and native.project.media_pool.creates == 1
+
+
+def test_mono_source_is_not_silently_treated_as_stereo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native, args, client = client_fixture(tmp_path)
+    monkeypatch.setattr(
+        Media,
+        "GetAudioMapping",
+        lambda self: json.dumps(
+            {"embedded_audio_channels": 1, "track_mapping": {}, "linked_audio": {}}
+        ),
+    )
+    with pytest.raises(RuntimeError, match="SDK write failed after dispatch"):
+        client.request(
+            provider="resolve",
+            action="import_xml_timeline",
+            arguments=args,
+            idempotency_key="mono-refusal",
+            create_backup=True,
+        )
+    assert native.project.media_pool.creates == 0
+
+
+def test_ignored_stereo_route_is_not_reported_as_success(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native, args, client = client_fixture(tmp_path)
+    monkeypatch.setattr(
+        Item, "SetSourceAudioChannelMapping", lambda self, mapping: True
+    )
+    with pytest.raises(RuntimeError, match="SDK write failed after dispatch"):
+        client.request(
+            provider="resolve",
+            action="import_xml_timeline",
+            arguments=args,
+            idempotency_key="ignored-stereo",
+            create_backup=True,
+        )
+    journal = next((tmp_path / "runtime/state/xml-imports").glob("*.json"))
+    assert (
+        json.loads(journal.read_text())["error"]["code"]
+        == "XML_AUDIO_MAPPING_UNVERIFIED"
+    )
+
+
+def test_recovery_snapshot_labels_audio_mapping_unavailable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native, _, _ = client_fixture(tmp_path)
+    timeline = native.project.current_timeline
+    item = Item("audio", "Old clip", track_type="audio", track_index=1)
+    item.source = Media(str(tmp_path / "voice.wav"))
+    timeline.items.append(item)
+    monkeypatch.setattr(Item, "GetSourceAudioChannelMapping", None)
+    assert (
+        snapshot(timeline, require_audio_mapping=False)["clips"][0]["audio_mapping"]
+        is None
+    )
+    with pytest.raises(RuntimeError, match="channel mapping is unavailable"):
+        snapshot(timeline)
 
 
 def test_no_backup_opt_out_in_contract(tmp_path: Path) -> None:

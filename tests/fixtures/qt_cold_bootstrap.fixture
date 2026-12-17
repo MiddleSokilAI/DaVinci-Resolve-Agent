@@ -18,11 +18,21 @@ if not u.GetUserObjectInformationW(u.GetThreadDesktop(k.GetCurrentThreadId()), 2
     raise ctypes.WinError(ctypes.get_last_error())
 if not desktop_name.value.startswith('ResolveBootstrapTest-'):
     raise RuntimeError('Refusing Qt on desktop: '+repr(desktop_name.value))
+print('fixture: private desktop verified', flush=True)
 
 from PyQt5.QtCore import QAbstractNativeEventFilter, QEventLoop, QTimer, Qt
 from PyQt5.QtWidgets import QApplication, QMainWindow
+print('fixture: Qt imported', flush=True)
 
 state_path, marker_path, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+
+def publish(path, text, encoding='utf-8'):
+    # Existence is the parent/driver's readiness signal. Publish only a complete
+    # JSON document, including when the child and reader run on different CPUs.
+    pending = path.with_name(path.name + '.pending')
+    pending.write_text(text, encoding=encoding)
+    pending.replace(path)
+
 assert mode in {'success', 'missing', 'duplicate', 'disabled', 'resident', 'generic_title', 'scaled', 'msaa_unavailable', 'queue_timeout'}
 u.GetForegroundWindow.restype = w.HWND
 u.GetDpiForWindow.argtypes = [w.HWND]
@@ -73,7 +83,7 @@ def launch():
         before = u.GetActiveWindow()
         u.SetActiveWindow(int(main.winId()))
         script_focus = dict(before=before, after=u.GetActiveWindow(), expected=int(main.winId()))
-    marker_path.write_text(json.dumps(dict(calls=calls,
+    publish(marker_path, json.dumps(dict(calls=calls,
         visible_menus=sum(m.isVisible() for m in menus),
         focus_probe=focus_probe,
         script_focus=script_focus,
@@ -83,7 +93,7 @@ def launch():
         loop = QEventLoop()
         QTimer.singleShot(4000, loop.quit)
         loop.exec_()
-        marker_path.with_name('resident-completed.json').write_text('{}')
+        publish(marker_path.with_name('resident-completed.json'), '{}')
 
 def populate_utility(menu):
     menu.clear()
@@ -117,7 +127,8 @@ def populate_workspace():
     scripts.aboutToShow.connect(lambda: populate_scripts(scripts), Qt.DirectConnection)
 
 workspace.aboutToShow.connect(populate_workspace, Qt.DirectConnection)
-state_path.write_text(json.dumps(dict(mode=mode, pid=os.getpid(), hwnd=int(main.winId()),
+print('fixture: publishing complete state', flush=True)
+publish(state_path, json.dumps(dict(mode=mode, pid=os.getpid(), hwnd=int(main.winId()),
     dpi=u.GetDpiForWindow(int(main.winId())), ratio=main.devicePixelRatioF(),
     qt_title=main.windowTitle(),
     ticks=ticks, foreground=u.GetForegroundWindow() or 0,

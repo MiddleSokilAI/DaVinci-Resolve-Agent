@@ -104,6 +104,10 @@ class AutomaticServer(MCPServer[Any]):
         super().__init__(
             name="davinci-resolve-agent",
             instructions=(
+                "Operate in the background. Native errors never authorize mouse, "
+                "keyboard, clipboard, window activation or Computer Use fallback. "
+                "Report unavailable operations explicitly; preserve uncertain-write "
+                "keys and recover the original operation before further writes. "
                 "DaVinci Resolve connects automatically. The full tool catalogue "
                 "is stable across Python SDK and Lua transports. Call "
                 "video_agent_capabilities to inspect actual workflow availability. "
@@ -484,6 +488,7 @@ class AutomaticServer(MCPServer[Any]):
         ) and name not in {
             "resolve_verify_render_output", "resolve_preview_xml_timeline",
             "resolve_inspect_xml_timeline_import",
+            "resolve_recover_xml_timeline_import",
         }
         import_key = arguments.get("idempotency_key")
         known_import = False

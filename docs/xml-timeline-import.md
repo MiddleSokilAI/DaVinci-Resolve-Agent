@@ -1,10 +1,12 @@
 # XML timeline import through MCP
 
-The automatic MCP catalogue includes three XML tools (160 tools in total):
+The automatic MCP catalogue includes four XML tools (165 tools in total):
 
 - `resolve_preview_xml_timeline`: local, bounded xmeml parsing and media search;
 - `resolve_import_xml_timeline`: confirmed, backed-up assembly of one new timeline;
 - `resolve_inspect_xml_timeline_import`: local original-key evidence inspection.
+- `resolve_recover_xml_timeline_import`: fresh readback of an acknowledged partial
+  import, with optional terminal-failure reconciliation and no native writes.
 
 The implementation uses the canonical SDK command queue. Both the Python SDK and
 managed Lua SDK run the same assembly code. It does not invoke a native import
@@ -51,6 +53,18 @@ creates a new empty timeline, applies its own FPS/resolution before clips, repla
 its empty default tracks with the reviewed video layout and Stereo audio, then
 appends explicit source ranges. Static audio gain uses `AudioVolume` in dB, not a
 linear volume property. Original Media Pool audio mapping is left unchanged.
+Each new audio item is explicitly routed as Stereo, physical channel 1 to L and
+2 to R, using `SetSourceAudioChannelMapping`. The native getter must confirm both
+routes and an unmuted Stereo track. At least two embedded source channels and no
+linked audio are required. Missing SDK mapping methods return an explicit error;
+the agent does not open Clip Attributes or fall back to desktop input.
+
+The retained Resolve 21.2.0.6 native ACK reports start=36, end=535 as duration=499.
+The XML adapter now follows the same exclusive-out convention as canonical clip
+insertion: it sends out=536 for a 500-frame clip starting at 36, and verifies the
+exclusive source end. The XML-only inclusive-end test double has been corrected.
+Every append still requires exact native range/duration readback;
+there is no calibration append, automatic corrective append or retry on mismatch.
 
 The readback includes track format, frame bounds, media paths, source ranges,
 enable state, properties, static gain and markers. Every prior timeline snapshot
@@ -105,6 +119,60 @@ ledger agree, same-key replay can recover a lost host result without native call
 A partial/unknown native outcome remains blocked for acknowledgement/readback;
 its journal is never reset and another key must not be used.
 
+For a partial import whose original host command has failed, request fresh native
+readback without readiness, bootstrap, timeline selection or native writes:
+
+```json
+{"tool":"resolve_recover_xml_timeline_import","arguments":{"original_key":"example-xml-review-001","reconcile":false,"timeout_seconds":120}}
+```
+
+This requires the original live generation, exact current project, matching
+host failure/journal/ledger and a durable verified native ACK trace for **every**
+original RPC. The channel writes `phase:completed` only after both exports match
+the exact request, then deletes those temporary exports. Recovery validates the
+retained response/request binding; any remaining exports must also agree.
+An occupied SDK packet, nonterminal call, unrelated owner or changed evidence is
+refused. The result includes actual clips, ranges, media, tracks, audio routes and
+the plan mismatch; it explicitly prohibits resuming the import.
+When the target UUID was never journalled or the target was removed, the result
+reports the native timeline inventory and `XML_TARGET_NOT_OBSERVED`; it does not
+guess a replacement identity by name. A resident SDK without audio-route getters
+can return ranges and clips with `audio_mapping_available:false`; missing mapping
+is never reported as verified Stereo. New imports still require that readback.
+The recovery workflow is reported separately from XML assembly, so lack of the
+new write/mapping methods does not hide the recovery entry points.
+Its `timeline.xml_recovery` capability is limited to the managed Lua transport,
+which retains per-RPC native ACK exports. An uncertain external Python SDK write
+returns `UNSUPPORTED_CAPABILITY` and remains owned; process traces alone are not
+used to release that fence or switch transport. Save, DRP backup, review positioning,
+channel inspection and XML assembly use the shared SDK implementation on both routes.
+
+`reconcile:true` retains that fresh readback as a separate terminal partial-failure
+record under `config/managed-free/xml-reconciled`. It archives only the acknowledged
+SDK guard. Original command, response, journal, SDK ledger and owner bytes are
+preserved. Subsequent ordinary calls can run; replay of the original import key
+returns its original failure, never a new timeline or an invented success. Evidence
+hashes and the archived guard are validated whenever this record is consulted.
+Missing native ACKs remain fenced even when a timeline or finished media exists.
+
+## Background project utilities
+
+All tools below use the same canonical SDK/Lua data channel and exact project ID.
+They have no mouse, keyboard, clipboard, window activation or Computer Use path.
+
+| Tool | Behaviour |
+| --- | --- |
+| `resolve_get_audio_channel_mapping(expected_project_id, timeline_id)` | Read track formats and each clip's physical source channel routes without selecting it. |
+| `resolve_save_project(expected_project_id, idempotency_key)` | Save the current project and retain a local DRP backup; replay returns the receipt. |
+| `resolve_export_project_backup(expected_project_id, idempotency_key)` | Save/export a unique DRP into managed local backups; return its path without a file dialog. |
+| `resolve_prepare_timeline_review(expected_project_id, timeline_id, idempotency_key)` | Back up, select the exact timeline, position its first frame, read back and save; no playback or activation. Integer, non-drop-frame FPS only. |
+
+Timeline selection was already available as `resolve_set_current_timeline`.
+`video_agent_capabilities` now also reports project save/backup, timeline review
+and audio-channel inspection. An old resident session may lack new SDK policy
+methods even if the native application supports them; runtime discovery must
+confirm them. Unavailability never authorizes desktop takeover.
+
 Render-start recovery separately accepts only the two exact matching late native
 StartRendering acknowledgement exports bound to the original request. This can
 retire its fence while Resolve stays running, without resending StartRendering.
@@ -126,3 +194,12 @@ project being reviewed to run it. After merged-main deployment, use
 project named `MCP XML Smoke ...`, its exact UUID, an explicit opt-in and a stable
 key. It tests import + replay via MCP and retains its output report. It never
 creates/opens a project, launches a render, deletes a timeline or controls the UI.
+
+The 4K/60 regression fixture imports 22 V1 clips and Stereo A1, 10 markers and
+10980 frames, including the 500-frame first clip at source in=36. Tests exercise
+the actual MCP facade and the Lua 5.1 method guard, including refusal of save,
+export and audio remapping from recovery read scopes. These are automated tests,
+not new native Resolve proof. The retained production trace establishes the
+off-by-one cause; the existing v002 DRP establishes a prior UI/manual result only.
+Parallel work in another application has not been re-tested against live Resolve
+for these changes. That check remains part of the isolated native acceptance run.

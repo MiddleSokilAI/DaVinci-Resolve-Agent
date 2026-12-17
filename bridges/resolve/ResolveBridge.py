@@ -74,6 +74,8 @@ COLOR_PRESETS = {
     }
 }
 ALLOWED_ACTIONS = {
+    "save_project", "export_project_backup", "prepare_timeline_review",
+    "get_audio_channel_mapping", "recover_xml_timeline_import",
     "import_xml_timeline",
     "close_project",
     "create_project",
@@ -117,6 +119,7 @@ ALLOWED_ACTIONS = {
     "start_render_job",
 }
 WRITE_ACTIONS = {
+    "save_project", "export_project_backup", "prepare_timeline_review",
     "import_xml_timeline",
     "close_project",
     "create_project",
@@ -145,6 +148,9 @@ WRITE_ACTIONS = {
 }
 DESTRUCTIVE_ACTIONS = {"delete_clip"}
 CAPABILITY_BY_ACTION = {
+    "save_project": "project.save",
+    "export_project_backup": "project.backup",
+    "prepare_timeline_review": "timeline.review",
     "import_xml_timeline": "timeline.xml_import",
     "close_project": "project.close",
     "create_project": "project.create",
@@ -567,6 +573,12 @@ def validate_command(
             command["action"],
             command["arguments"],
         )
+    elif command["action"] in {
+        "get_audio_channel_mapping", "recover_xml_timeline_import"
+    }:
+        from providers.resolve.background_operations import validate
+
+        validate(command["action"], command["arguments"])
     elif command["action"] == "list_timeline_items":
         _validate_list_timeline_items_arguments(command["arguments"])
     elif command["action"] == "get_editing_metadata":
@@ -709,6 +721,12 @@ def _validate_write_arguments(action: str, arguments: dict[str, Any]) -> None:
             raise ValueError(
                 "A bounded project name and confirm_create=true are required."
             )
+        return
+    if action in {"save_project", "export_project_backup", "prepare_timeline_review",
+                  "get_audio_channel_mapping", "recover_xml_timeline_import"}:
+        from providers.resolve.background_operations import validate
+
+        validate(action, arguments)
         return
     if action == "import_xml_timeline":
         required = {
@@ -1285,6 +1303,10 @@ def command_result(
     arguments: dict[str, Any] | None = None,
 ) -> Any:
     """Return a read-only result from the collected snapshot."""
+    if action == "get_audio_channel_mapping":
+        from providers.resolve.background_operations import read
+
+        return read(resolve, arguments or {})
     if action == "ping":
         return {"message": "pong"}
     if action == "stop_bridge":
@@ -3811,6 +3833,15 @@ def _execute_write_command(
         from providers.resolve.xml_timeline import execute
 
         return execute(resolve, command, directories), []
+
+    if command["action"] in {
+        "save_project", "export_project_backup", "prepare_timeline_review"
+    }:
+        from providers.resolve.background_operations import (
+            execute as background_execute,
+        )
+
+        return background_execute(resolve, command, directories), []
 
     if command["action"] == "close_project":
         return _execute_close_project(resolve, command, directories)

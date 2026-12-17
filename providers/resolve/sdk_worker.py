@@ -227,6 +227,10 @@ class SDKWorker:
                     raise
                 time.sleep(0.05)
         command = bridge.validate_command(json.loads(payload))
+        if command["action"] == "recover_xml_timeline_import":
+            with wait_operation(self.profile, self.profile.startup_timeout_seconds):
+                self._recover_xml(path, command)
+            return
         with ExitStack() as gate:
             retry = None
             if command["action"] == "import_xml_timeline":
@@ -263,6 +267,17 @@ class SDKWorker:
         owner = json.loads(owner_path.read_text(encoding="utf-8"))
         if owner.get("fingerprint") != bridge._request_fingerprint(command):
             raise RuntimeError("SDK_IDEMPOTENCY_CONFLICT")
+        if command["action"] == "import_xml_timeline":
+            from providers.resolve.xml_partial_recovery import terminal_failure
+
+            reconciled = terminal_failure(self.profile, owner_path)
+            if reconciled is not None:
+                response = {
+                    **reconciled["response"], "command_id": command["command_id"]
+                }
+                atomic_json(self.directories["responses"] / path.name, response)
+                path.unlink()
+                return True
         if owner.get("phase") != "completed":
             return False
         response = {**owner["response"], "command_id": command["command_id"]}
@@ -270,6 +285,67 @@ class SDKWorker:
         path.unlink()
         return True
 
+    def _xml_recovery_native(
+        self, active: dict[str, Any], command: dict[str, Any]
+    ) -> Any:
+        from providers.resolve.preset_channel import PresetSDKChannel
+        from providers.resolve.remote_sdk import RemoteSDK
+
+        operation = dict(
+            id=UUID(command["command_id"]).hex,
+            fingerprint=bridge._request_fingerprint(command),
+            action="recover_xml_timeline_import",
+            create_backup=False,
+            allow_destructive=False,
+            expires=int(time.time()) + self.profile.native_timeout_seconds,
+        )
+        return RemoteSDK(
+            PresetSDKChannel(
+                Path(active["runtime"]),
+                active["session"],
+                operation,
+                timeout_seconds=self.profile.native_timeout_seconds,
+            )
+        ).root()
+
+
+    def _recover_xml(self, path: Path, command: dict[str, Any]) -> None:
+        from providers.resolve.xml_partial_recovery import (
+            observe,
+            proof,
+            settle,
+            terminal_failure,
+        )
+
+        args = command["arguments"]
+        owner_path = (
+            self.profile.state_directory
+            / "sdk-write-owners"
+            / (hashlib.sha256(args["original_key"].encode()).hexdigest() + ".json")
+        )
+        existing = terminal_failure(self.profile, owner_path)
+        if existing is not None:
+            result = {**existing, "native_verified": False, "historical": True}
+        else:
+            bundle = proof(self.profile, args["original_key"])
+            native = self._xml_recovery_native(bundle["active"], command)
+            result = observe(native, bundle["journal"])
+            if args["reconcile"]:
+                result = settle(self.profile, bundle, result)
+        atomic_json(
+            self.directories["responses"] / path.name,
+            dict(
+                protocol_version=bridge.PROTOCOL_VERSION,
+                command_id=command["command_id"],
+                status="success",
+                started_at=bridge.utc_now(),
+                finished_at=bridge.utc_now(),
+                result=result,
+                error=None,
+                warnings=[],
+            ),
+        )
+        path.unlink()
     def _process_command(
         self, path: Path, command: dict[str, Any], retry: ImportRetry | None,
     ) -> None:
@@ -307,7 +383,10 @@ class SDKWorker:
                     command["idempotency_key"].encode()).hexdigest()
             )
             if value.get("phase") != "completed" and not reserved:
-                raise RuntimeError("ORIGINAL_SDK_OPERATION_REQUIRES_RECOVERY")
+                from providers.resolve.xml_partial_recovery import terminal_failure
+
+                if terminal_failure(self.profile, receipt) is None:
+                    raise RuntimeError("ORIGINAL_SDK_OPERATION_REQUIRES_RECOVERY")
         active = retry.active if retry is not None else self.connection.ensure(
             require_sdk_channel=False,
             **(

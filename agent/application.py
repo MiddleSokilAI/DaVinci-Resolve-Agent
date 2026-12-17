@@ -1455,6 +1455,19 @@ class AgentApplication:
         return result
 
 
+    def resolve_background_operation(
+        self, action: str, arguments: dict[str, Any], *,
+        idempotency_key: str | None = None, timeout_seconds: float = 60,
+    ) -> dict[str, Any]:
+        method = getattr(self._resolve, "background_operation", None)
+        if not callable(method):
+            raise ValueError("This provider has no background SDK utilities.")
+        result = method(action, arguments, idempotency_key=idempotency_key,
+                        timeout_seconds=self._validated_timeout(timeout_seconds))
+        if not isinstance(result, dict):
+            raise ValueError("Invalid background response.")
+        return result
+
     def resolve_inspect_xml_timeline_import(
         self, idempotency_key: str
     ) -> dict[str, Any]:
