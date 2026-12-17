@@ -31,6 +31,9 @@ SDK_METHODS = frozenset(
         "GetClipEnabled",
         "GetClipList",
         "GetClipProperty",
+        "GetAudioMapping",
+        "GetSourceAudioChannelMapping",
+        "SetSourceAudioChannelMapping",
         "GetCurrentPage",
         "GetCurrentProject",
         "GetCurrentRenderFormatAndCodec",
@@ -120,6 +123,9 @@ SDK_MUTATIONS = frozenset(
 SDK_INVALIDATES = SDK_MUTATIONS | {"OpenPage"}
 
 SDK_WRITE_METHODS: dict[str, tuple[str, ...]] = {
+    "save_project": (),
+    "export_project_backup": (),
+    "prepare_timeline_review": (),
     "import_xml_timeline": (
         "ImportMedia",
         "CreateEmptyTimeline",
@@ -131,6 +137,7 @@ SDK_WRITE_METHODS: dict[str, tuple[str, ...]] = {
         "AppendToTimeline",
         "SetProperty",
         "SetProperties",
+        "SetSourceAudioChannelMapping",
         "SetClipEnabled",
         "AddMarker",
     ),

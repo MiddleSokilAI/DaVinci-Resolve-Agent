@@ -92,7 +92,10 @@ def run_owned_qt(
             name, tmp_path / "fixture.log", environment,
         )
         processes.append(child)
-        deadline = time.monotonic() + 10
+        # This covers interpreter/Qt startup, not the native shim's RPC budget.
+        # A busy Windows host can take longer than 10s to load Qt on a private
+        # desktop. The driver still tests its own short acknowledgement timeout.
+        deadline = time.monotonic() + 30
         while (
             not state.exists() and child.poll() is None and time.monotonic() < deadline
         ):

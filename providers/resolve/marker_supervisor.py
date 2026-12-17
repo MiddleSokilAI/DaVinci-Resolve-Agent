@@ -606,7 +606,10 @@ class Supervisor:
                 path.read_text(encoding="utf-8"), object_pairs_hook=_object
             )
             if not isinstance(value, dict) or value.get("phase") != "completed":
-                raise SupervisorError("PREVIOUS_SDK_WRITE_REQUIRES_RECOVERY")
+                from providers.resolve.xml_partial_recovery import terminal_failure
+
+                if terminal_failure(self.profile, path) is None:
+                    raise SupervisorError("PREVIOUS_SDK_WRITE_REQUIRES_RECOVERY")
         roots = runtime_history(self.profile)
         for root in roots:
             metadata = _json(root / "session.json")

@@ -10,7 +10,9 @@ from bridges.resolve.ResolveBridge import atomic_write_json
 
 REQUIRED: dict[str, dict[str, tuple[str, ...]]] = {
     "timeline.xml_import": {
+        "ProjectManager": ("SaveProject", "ExportProject"),
         "MediaPool": ("ImportMedia", "CreateEmptyTimeline", "AppendToTimeline"),
+        "MediaPoolItem": ("GetAudioMapping",),
         "Timeline": (
             "SetSettings",
             "GetSettings",
@@ -20,11 +22,31 @@ REQUIRED: dict[str, dict[str, tuple[str, ...]]] = {
             "SetStartTimecode",
             "GetMarkers",
         ),
-        "TimelineItem": ("SetProperties", "GetSourceStartFrame", "GetProperties"),
+        "TimelineItem": (
+            "SetProperties",
+            "GetSourceStartFrame",
+            "GetSourceEndFrame",
+            "GetProperties",
+            "GetSourceAudioChannelMapping",
+            "SetSourceAudioChannelMapping",
+        ),
+    },
+    "project.save": {"ProjectManager": ("SaveProject", "ExportProject")},
+    "project.backup": {"ProjectManager": ("ExportProject",)},
+    "timeline.review": {
+        "Project": ("SetCurrentTimeline",),
+        "Timeline": ("SetCurrentTimecode", "GetCurrentTimecode", "GetStartFrame"),
+    },
+    "audio.mapping.read": {
+        "TimelineItem": ("GetSourceAudioChannelMapping",),
+        "Timeline": ("GetTrackSubType",),
     },
     "project.close": {
         "ProjectManager": (
-            "CloseProject", "SaveProject", "ExportProject", "GetCurrentProject"
+            "CloseProject",
+            "SaveProject",
+            "ExportProject",
+            "GetCurrentProject",
         ),
         "Project": ("GetUniqueId", "IsRenderingInProgress"),
     },
@@ -149,6 +171,9 @@ def augment_sdk_state(
         state["capabilities"][capability] = all(
             set(methods) <= set(observed[kind]) for kind, methods in classes.items()
         )
+    # Partial-write reconciliation needs native per-RPC ACK exports. External
+    # SDK process traces do not currently provide equivalent ownership proof.
+    state["capabilities"]["timeline.xml_recovery"] = transport == "lua_marker_preset"
     studio = "studio" in str(state["product_name"]).lower()
     state["edition"] = "studio" if studio else "free"
     if not studio:

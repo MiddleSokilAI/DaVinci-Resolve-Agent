@@ -378,11 +378,43 @@ def settings(timeline: Any) -> dict[str, Any]:
     return dict(method())
 
 
-def snapshot(timeline: Any) -> dict[str, Any]:
-    rows = []
+def audio_mapping(item: Any, method: str) -> dict[str, Any]:
+    getter = getattr(item, method, None)
+    if not callable(getter):
+        fail(
+            "UNSUPPORTED_CAPABILITY",
+            "Native audio channel mapping is unavailable.",
+            missing_method=method,
+        )
+    raw = getter()
+    try:
+        value = json.loads(raw) if isinstance(raw, str) else raw
+    except (ValueError, TypeError):
+        value = None
+    if not isinstance(value, dict) or not isinstance(value.get("track_mapping"), dict):
+        fail("XML_AUDIO_MAPPING_UNVERIFIED", "Invalid native audio channel mapping.")
+    return dict(value)
+
+
+def stereo_mapping(value: dict[str, Any]) -> bool:
+    tracks = value.get("track_mapping", {})
+    track = tracks.get("1", {})
+    return (
+        set(tracks) == {"1"}
+        and str(track.get("type", "")).lower() == "stereo"
+        and track.get("channel_idx") == [1, 2]
+        and track.get("mute") is False
+    )
+
+
+def snapshot(timeline: Any, *, require_audio_mapping: bool = True) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
     tracks = []
     for kind in ("video", "audio"):
-        for index in range(1, timeline.GetTrackCount(kind) + 1):
+        count = timeline.GetTrackCount(kind)
+        if type(count) is not int or not 0 <= count <= 64:
+            fail("XML_READBACK_BOUND", "Native track count exceeds the readback bound.")
+        for index in range(1, count + 1):
             tracks.append(
                 dict(
                     kind=kind,
@@ -393,9 +425,19 @@ def snapshot(timeline: Any) -> dict[str, Any]:
                 )
             )
             for item in timeline.GetItemListInTrack(kind, index) or []:
+                if len(rows) >= 5000:
+                    fail(
+                        "XML_READBACK_BOUND", "Native clips exceed the readback bound."
+                    )
                 media = item.GetMediaPoolItem()
                 getter = getattr(item, "GetProperty", None) or item.GetProperties
                 props = getter()
+                mapping = None
+                if kind == "audio" and (
+                    require_audio_mapping
+                    or callable(getattr(item, "GetSourceAudioChannelMapping", None))
+                ):
+                    mapping = audio_mapping(item, "GetSourceAudioChannelMapping")
                 rows.append(
                     dict(
                         kind=kind,
@@ -412,6 +454,7 @@ def snapshot(timeline: Any) -> dict[str, Any]:
                         if kind == "audio" and props.get("AudioVolumeEnabled", True)
                         else 0.0,
                         enabled=item.GetClipEnabled(),
+                        audio_mapping=mapping,
                         id=item.GetUniqueId(),
                     )
                 )
@@ -456,9 +499,16 @@ def _verify(plan: dict[str, Any], actual: dict[str, Any]) -> None:
             any(got[k] != expected[k] for k in ("kind", "track", "duration", "enabled"))
             or got["start"] != plan["start_frame"] + expected["start"]
             or got["source_in"] != expected["source_in"]
-            or got["source_end"] != expected["source_in"] + expected["duration"] - 1
+            or got["source_end"] != expected["source_in"] + expected["duration"]
             or got["path"] != normalized_path(expected["path"])
             or abs(got["gain_db"] - expected["gain_db"]) > 0.01
+            or (
+                got["kind"] == "audio"
+                and (
+                    not isinstance(got["audio_mapping"], dict)
+                    or not stereo_mapping(got["audio_mapping"])
+                )
+            )
         ):
             fail(
                 "XML_READBACK_MISMATCH",
@@ -591,6 +641,19 @@ def execute(
                 media[normalized_path(item.GetClipProperty("File Path"))] = item
         if any(normalized_path(c["path"]) not in media for c in plan["clips"]):
             fail("XML_MEDIA_IMPORT_UNCERTAIN", "Imported source paths do not match.")
+        for path in {c["path"] for c in plan["clips"] if c["kind"] == "audio"}:
+            mapping = audio_mapping(media[normalized_path(path)], "GetAudioMapping")
+            if (
+                type(mapping.get("embedded_audio_channels")) is not int
+                or mapping["embedded_audio_channels"] < 2
+                or mapping.get("linked_audio")
+            ):
+                fail(
+                    "XML_AUDIO_MAPPING_UNVERIFIED",
+                    "Stereo requires two embedded channels and no linked audio.",
+                    path=path,
+                    audio_mapping=mapping,
+                )
         timeline = pool.CreateEmptyTimeline(plan["name"])
         if timeline is None:
             fail(
@@ -690,7 +753,7 @@ def execute(
                             dict(
                                 mediaPoolItem=media[normalized_path(c["path"])],
                                 startFrame=c["source_in"],
-                                endFrame=c["source_in"] + c["duration"] - 1,
+                                endFrame=c["source_in"] + c["duration"],
                                 recordFrame=start + c["start"],
                                 trackIndex=c["track"],
                                 mediaType=1 if kind == "video" else 2,
@@ -719,9 +782,41 @@ def execute(
                             fail(
                                 "XML_APPEND_UNCERTAIN",
                                 "Appended item order or source differs.",
+                                expected=clip,
+                                actual={
+                                    "id": item_id,
+                                    "start": item.GetStart(False),
+                                    "duration": item.GetDuration(False),
+                                    "source_in": item.GetSourceStartFrame(),
+                                    "source_end": item.GetSourceEndFrame(),
+                                    "track": item.GetTrackTypeAndIndex(),
+                                },
                             )
                         appended_items.add(item_id)
                         if kind == "audio":
+                            # Only the newly appended timeline item is remapped.
+                            # Shared source attributes and old timelines stay intact.
+                            mapping = {
+                                "track_mapping": {
+                                    "1": {
+                                        "type": "stereo",
+                                        "channel_idx": [1, 2],
+                                        "mute": False,
+                                    }
+                                }
+                            }
+                            mapper = getattr(item, "SetSourceAudioChannelMapping", None)
+                            if (
+                                not callable(mapper)
+                                or mapper(json.dumps(mapping)) is not True
+                                or not stereo_mapping(
+                                    audio_mapping(item, "GetSourceAudioChannelMapping")
+                                )
+                            ):
+                                fail(
+                                    "XML_AUDIO_MAPPING_UNVERIFIED",
+                                    "Stereo routing did not read back as 1=L, 2=R.",
+                                )
                             setter = getattr(item, "SetProperties", None)
                             gain = {
                                 "AudioVolume": clip["gain_db"],

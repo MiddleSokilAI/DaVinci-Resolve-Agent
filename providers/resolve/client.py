@@ -282,6 +282,22 @@ class ResolveProviderClient:
             )
         return result
 
+    def background_operation(
+        self, action: str, arguments: dict[str, Any], *,
+        idempotency_key: str | None = None, timeout_seconds: float = 60,
+    ) -> dict[str, Any]:
+        from providers.resolve.background_operations import READS, WRITES, validate
+
+        if action not in READS | WRITES:
+            raise ValueError("Unsupported background action.")
+        validate(action, arguments)
+        if action in WRITES and not idempotency_key:
+            raise ValueError("Background writes require a stable key.")
+        return self._object_value(action, self._client.request(
+            provider="resolve", action=action, arguments=arguments,
+            idempotency_key=idempotency_key, timeout_seconds=timeout_seconds,
+            create_backup=action in WRITES))
+
     def import_xml_timeline(
         self,
         arguments: dict[str, Any],

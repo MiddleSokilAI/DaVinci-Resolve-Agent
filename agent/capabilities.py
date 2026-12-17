@@ -34,12 +34,24 @@ class Workflow:
 
 
 WORKFLOWS = (
+    Workflow("xml_import_recovery", ("resolve_inspect_xml_timeline_import",
+                                     "resolve_recover_xml_timeline_import"),
+             python_capabilities=("timeline.xml_recovery",)),
+    Workflow("project_save", ("resolve_save_project",),
+             python_capabilities=("project.save",)),
+    Workflow("project_backup", ("resolve_export_project_backup",),
+             python_capabilities=("project.backup",)),
+    Workflow("timeline_review", ("resolve_prepare_timeline_review",),
+             python_capabilities=("timeline.review",)),
+    Workflow("audio_channel_inspection", ("resolve_get_audio_channel_mapping",),
+             python_capabilities=("audio.mapping.read",), writes=False),
     Workflow(
         "xml_timeline_import",
         (
             "resolve_preview_xml_timeline",
             "resolve_import_xml_timeline",
             "resolve_inspect_xml_timeline_import",
+            "resolve_recover_xml_timeline_import",
         ),
         python_capabilities=("timeline.xml_import",),
         media=True,
