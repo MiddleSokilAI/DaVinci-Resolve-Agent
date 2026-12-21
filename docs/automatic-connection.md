@@ -1,8 +1,14 @@
 # Automatic Resolve connection
 
 The standard `davinci-agent-mcp` command defaults to `--backend auto`. It exposes
-the union of the main workflow and managed Free tool catalogues: 160 distinct
+the union of the main workflow and managed Free tool catalogues: 167 distinct
 tools. Discovery and offline workflows do not launch Resolve.
+
+Automatic-backend capability verification and render queue observation use a
+bounded read of an existing session. They do not bootstrap or open a project
+during a render. A deadline leaves native liveness unknown and reports waiting;
+see [render observation](render-observation.md) for commands and deployment
+boundaries. Ordinary native workflows retain automatic connection readiness.
 
 For a native operation, the agent starts its hidden per-user watcher, launches
 the official Resolve executable when needed, and connects the fixed managed

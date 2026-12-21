@@ -29,8 +29,11 @@ class NativeSDKError(RuntimeError):
 
 
 class RemoteSDK:
-    def __init__(self, channel: SDKChannel) -> None:
+    def __init__(
+        self, channel: SDKChannel, *, fresh_reads: frozenset[str] = frozenset()
+    ) -> None:
         self.channel = channel
+        self.fresh_reads = fresh_reads
         self.objects: dict[str, SDKObject] = {}
         self.surfaces: dict[str, frozenset[str]] = {}
         self.mutations_sent = 0
@@ -129,9 +132,9 @@ class RemoteSDK:
         obj = self.objects[identity]
         encoded = self._encode(arguments)
         key = self._key(method, encoded)
-        if method not in SDK_INVALIDATES and key in obj._cache:
+        if method not in SDK_INVALIDATES | self.fresh_reads and key in obj._cache:
             return obj._cache[key]
-        if method not in SDK_INVALIDATES and len(arguments) == 1:
+        if method not in SDK_INVALIDATES | self.fresh_reads and len(arguments) == 1:
             # SDK getter overloads expose a snapshot or one key from it.
             snapshot = obj._cache.get(self._key(method, {"a": []}))
             if (

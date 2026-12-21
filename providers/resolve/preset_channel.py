@@ -109,6 +109,16 @@ class PresetSDKChannel:
         return not inbox.exists() and not inbox.is_symlink()
 
     def exchange(self, payload: dict[str, Any]) -> dict[str, Any]:
+        observation = self.operation.get("action") in {
+            "probe_connection",
+            "get_render_queue",
+            "get_current_project",
+        }
+        remaining = self.timeout_seconds
+        if observation:
+            remaining = min(remaining, self.operation["expires"] - time.time())
+            if remaining <= 0:
+                raise CommandTimeoutError(self.operation["id"], self.timeout_seconds)
         identity = uuid4().hex
         request = {"operation": self.operation, "call": payload}
         encoded = json.dumps(
@@ -137,7 +147,7 @@ class PresetSDKChannel:
                 "An SDK request is already pending; no new call sent."
             )
         atomic_json(trace, record)
-        deadline = time.monotonic() + self.timeout_seconds
+        deadline = time.monotonic() + remaining
         parts = [
             encoded[i : i + 2000].decode("ascii") for i in range(0, len(encoded), 2000)
         ]

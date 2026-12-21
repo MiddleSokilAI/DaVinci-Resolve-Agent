@@ -9,6 +9,10 @@ from typing import Any
 from bridges.resolve.ResolveBridge import atomic_write_json
 
 REQUIRED: dict[str, dict[str, tuple[str, ...]]] = {
+    "render.queue": {
+        "Project": ("GetRenderJobList", "GetRenderJobStatus", "IsRenderingInProgress"),
+        "Timeline": ("GetUniqueId", "GetName"),
+    },
     "timeline.xml_import": {
         "ProjectManager": ("SaveProject", "ExportProject"),
         "MediaPool": ("ImportMedia", "CreateEmptyTimeline", "AppendToTimeline"),

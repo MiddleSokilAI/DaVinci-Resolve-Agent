@@ -288,9 +288,14 @@ class ResolveProviderClient:
     ) -> dict[str, Any]:
         from providers.resolve.background_operations import READS, WRITES, validate
 
-        if action not in READS | WRITES:
+        if action == "get_render_queue":
+            from providers.resolve.render_observation import validate as validate_queue
+
+            validate_queue(arguments)
+        elif action not in READS | WRITES:
             raise ValueError("Unsupported background action.")
-        validate(action, arguments)
+        else:
+            validate(action, arguments)
         if action in WRITES and not idempotency_key:
             raise ValueError("Background writes require a stable key.")
         return self._object_value(action, self._client.request(

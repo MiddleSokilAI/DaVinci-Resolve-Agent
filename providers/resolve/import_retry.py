@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import shutil
 from dataclasses import dataclass
 from datetime import datetime
@@ -40,8 +41,19 @@ def _check(condition: bool, reason: str) -> None:
         raise ImportRetryError(reason)
 
 
+def _io_path(path: Path) -> Path:
+    """Use Windows extended paths for IO without changing persisted identities."""
+    native = os.path.abspath(path)
+    if os.name != "nt" or len(native) < 248 or native.startswith("\\\\?\\"):
+        return path
+    if native.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + native[2:])
+    return Path("\\\\?\\" + native)
+
+
 def _safe(path: Path) -> Path:
     for candidate in (path, *path.parents):
+        candidate = _io_path(candidate)
         if candidate.is_symlink() or (
             candidate.exists()
             and getattr(candidate.lstat(), "st_file_attributes", 0) & 0x400
@@ -50,9 +62,20 @@ def _safe(path: Path) -> Path:
     return path
 
 
+def _copy_evidence(source: Path, destination: Path) -> None:
+    """Archive bytes exclusively without Windows CopyFile2's long-path failure."""
+    source_io = _io_path(_safe(source))
+    destination_io = _io_path(_safe(destination))
+    with source_io.open("rb") as original, destination_io.open("xb") as archive:
+        shutil.copyfileobj(original, archive)
+        archive.flush()
+        os.fsync(archive.fileno())
+    shutil.copystat(source_io, destination_io, follow_symlinks=False)
+
+
 def _read(path: Path) -> dict[str, Any]:
     _safe(path)
-    with path.open("rb") as stream:
+    with _io_path(path).open("rb") as stream:
         raw = stream.read(4 * 1024 * 1024 + 1)
     _check(len(raw) <= 4 * 1024 * 1024, "Import retry evidence exceeds its bound.")
     value = json.loads(raw)
@@ -62,7 +85,7 @@ def _read(path: Path) -> dict[str, Any]:
 
 def _hash(path: Path) -> str:
     digest = hashlib.sha256()
-    with _safe(path).open("rb") as stream:
+    with _io_path(_safe(path)).open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
@@ -320,7 +343,7 @@ def prepare_import_retry(
         atomic_json(journal_path, journal)
         for index, path in enumerate([owner_path, *evidence]):
             destination = archive / f"{index:03}-{path.name}"
-            shutil.copy2(path, destination)
+            _copy_evidence(path, destination)
             _check(_hash(destination) == hashes[str(path)], "Import evidence changed.")
         _archive_slots(root, owner, rejection, archive)
         _check(all(_hash(p) == hashes[str(p)] for p in [owner_path, ledger_path,

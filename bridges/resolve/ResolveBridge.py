@@ -74,8 +74,13 @@ COLOR_PRESETS = {
     }
 }
 ALLOWED_ACTIONS = {
-    "save_project", "export_project_backup", "prepare_timeline_review",
-    "get_audio_channel_mapping", "recover_xml_timeline_import",
+    "probe_connection",
+    "get_render_queue",
+    "save_project",
+    "export_project_backup",
+    "prepare_timeline_review",
+    "get_audio_channel_mapping",
+    "recover_xml_timeline_import",
     "import_xml_timeline",
     "close_project",
     "create_project",
@@ -514,7 +519,9 @@ def _parse_timestamp(value: Any, field_name: str) -> datetime:
 
 
 def validate_command(
-    command: Any, *, allow_expired: bool = False,
+    command: Any,
+    *,
+    allow_expired: bool = False,
 ) -> dict[str, Any]:
     """Validate the fixed command envelope and action-specific arguments."""
     if not isinstance(command, dict):
@@ -568,6 +575,10 @@ def validate_command(
         if command["safety"]["create_backup"] is not True:
             raise ValueError("Write commands must request a project backup.")
         _validate_write_arguments(command["action"], command["arguments"])
+    elif command["action"] == "get_render_queue":
+        from providers.resolve.render_observation import validate as validate_queue
+
+        validate_queue(command["arguments"])
     elif command["action"] == "get_render_job_status":
         _validate_render_job_arguments(
             command["action"],
@@ -1303,6 +1314,18 @@ def command_result(
     arguments: dict[str, Any] | None = None,
 ) -> Any:
     """Return a read-only result from the collected snapshot."""
+    if action == "get_render_queue":
+        from providers.resolve.render_observation import read
+
+        return read(resolve, arguments or {})
+    if action == "probe_connection":
+        if resolve is None:
+            raise BridgeOperationError("RESOLVE_CONTEXT_REQUIRED", "No native context.")
+        manager = resolve.GetProjectManager()
+        project = None if manager is None else manager.GetCurrentProject()
+        if project is None:
+            raise BridgeOperationError("NO_ACTIVE_PROJECT", "No project is current.")
+        return {"id": project.GetUniqueId(), "name": project.GetName()}
     if action == "get_audio_channel_mapping":
         from providers.resolve.background_operations import read
 
@@ -1326,6 +1349,10 @@ def command_result(
     if action == "get_capabilities":
         return state["capabilities"]
     if action == "get_current_project":
+        if "project_name" not in state and resolve is not None:
+            manager = resolve.GetProjectManager()
+            project = None if manager is None else manager.GetCurrentProject()
+            return None if project is None else {"name": project.GetName()}
         name = state["project_name"]
         return None if name is None else {"name": name}
     if action == "list_timelines":

@@ -38,6 +38,7 @@ from providers.resolve.project_close_state import (
     prepare_close,
 )
 from providers.resolve.project_open_service import pending_project_open
+from providers.resolve.render_observation import OBSERVATIONS
 from providers.resolve.sdk_command_client import SDKCommandClient
 from providers.resolve.windows_bootstrap import _official_executable
 
@@ -308,7 +309,6 @@ class SDKWorker:
             )
         ).root()
 
-
     def _recover_xml(self, path: Path, command: dict[str, Any]) -> None:
         from providers.resolve.xml_partial_recovery import (
             observe,
@@ -346,8 +346,30 @@ class SDKWorker:
             ),
         )
         path.unlink()
+
+    def _observation_fence(self) -> None:
+        """Recheck unknown writes under operation.lock, without changing evidence."""
+        from providers.resolve.xml_partial_recovery import terminal_failure
+
+        if any(self.directories["processing"].glob("*.json")):
+            raise RuntimeError("ORIGINAL_COMMAND_REQUIRES_RECOVERY")
+        owners = self.profile.state_directory / "sdk-write-owners"
+        if owners.is_symlink():
+            raise RuntimeError("INVALID_SDK_WRITE_OWNER")
+        for path in owners.glob("*.json"):
+            if path.is_symlink() or path.stat().st_size > 4 * 1024 * 1024:
+                raise RuntimeError("INVALID_SDK_WRITE_OWNER")
+            owner = json.loads(path.read_text(encoding="utf-8"))
+            if owner.get("phase") != "completed" and terminal_failure(
+                self.profile, path
+            ) is None:
+                raise RuntimeError("ORIGINAL_SDK_OPERATION_REQUIRES_RECOVERY")
+
     def _process_command(
-        self, path: Path, command: dict[str, Any], retry: ImportRetry | None,
+        self,
+        path: Path,
+        command: dict[str, Any],
+        retry: ImportRetry | None,
     ) -> None:
         """A retry retains its reservation lock through the complete dispatch."""
         from providers.resolve.render_process_recovery import (
@@ -355,10 +377,28 @@ class SDKWorker:
             replay_exited_render,
         )
 
-        with (nullcontext() if retry is not None else
-              wait_operation(self.profile, self.profile.startup_timeout_seconds)):
-            recover_exited_render_starts(self.profile)
-            retired = replay_exited_render(self.profile, command)
+        observation = command["action"] in OBSERVATIONS
+        remaining = self.profile.startup_timeout_seconds
+        if observation:
+            from datetime import datetime, timezone
+
+            remaining = max(
+                0.001,
+                (
+                    datetime.fromisoformat(command["expires_at"].replace("Z", "+00:00"))
+                    - datetime.now(timezone.utc)
+                ).total_seconds(),
+            )
+        with (
+            nullcontext()
+            if retry is not None or observation
+            else wait_operation(self.profile, self.profile.startup_timeout_seconds)
+        ):
+            if not observation:
+                recover_exited_render_starts(self.profile)
+            retired = (
+                None if observation else replay_exited_render(self.profile, command)
+            )
             if retired is not None:
                 atomic_json(self.directories["responses"] / path.name, retired)
                 path.unlink()
@@ -387,16 +427,37 @@ class SDKWorker:
 
                 if terminal_failure(self.profile, receipt) is None:
                     raise RuntimeError("ORIGINAL_SDK_OPERATION_REQUIRES_RECOVERY")
-        active = retry.active if retry is not None else self.connection.ensure(
-            require_sdk_channel=False,
-            **(
-                {"allow_project_open": False}
-                if command["action"] == "close_project" else {}
-            ),
+        active = (
+            read_active(self.profile)
+            if observation
+            else (
+                retry.active
+                if retry is not None
+                else self.connection.ensure(
+                    require_sdk_channel=False,
+                    **(
+                        {"allow_project_open": False}
+                        if command["action"] == "close_project"
+                        else {}
+                    ),
+                )
+            )
         )
-        with (nullcontext() if retry is not None else
-              wait_operation(self.profile, self.profile.startup_timeout_seconds)):
+        if observation and (
+            not active
+            or active["phase"] != "connected"
+            or not process_alive(active["process"])
+        ):
+            raise RuntimeError("NATIVE_OBSERVATION_WAITING")
+        assert active is not None
+        with (
+            nullcontext()
+            if retry is not None
+            else wait_operation(self.profile, remaining)
+        ):
             command = bridge.validate_command(command)
+            if observation:
+                self._observation_fence()
             current = read_active(self.profile)
             if not current or current["generation"] != active["generation"]:
                 raise RuntimeError("NATIVE_GENERATION_CHANGED_BEFORE_DISPATCH")
@@ -414,9 +475,9 @@ class SDKWorker:
                         ):
                             completed = True
                             break
-                if not completed:
+                if observation or not completed:
                     raise RuntimeError("ORIGINAL_NATIVE_OPERATION_REQUIRES_RECOVERY")
-                slot.clear()  # Finish exact known-outcome cleanup, never replay.
+                slot.clear()  # Complete exact terminal cleanup after a host crash.
             write = command["action"] in bridge.WRITE_ACTIONS
             guard: MarkerSlot | None = None
             route_record: dict[str, Any] | None = None
@@ -498,6 +559,8 @@ class SDKWorker:
                     return
             else:
                 route, active = self._select_route(active)
+                if observation:
+                    bridge.validate_command(command)  # Deadline after route discovery.
             if route_record is not None and route_path is not None:
                 route_record.update(phase="dispatch_started", transport=route)
                 atomic_json(route_path, route_record)
@@ -537,9 +600,9 @@ class SDKWorker:
                             client._await_response(
                                 command_id=path.stem,
                                 response_path=self.directories["responses"] / path.name,
-                                timeout_seconds=max(
-                                    1, self.profile.native_timeout_seconds
-                                ),
+                                timeout_seconds=remaining
+                                if observation
+                                else max(1, self.profile.native_timeout_seconds),
                             )
                 if route_record is not None and route_path is not None:
                     route_record.update(

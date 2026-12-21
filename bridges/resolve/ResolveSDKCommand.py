@@ -49,17 +49,24 @@ def main() -> int:
     source = directories["commands"] / (args.command + ".json")
     processing = directories["processing"] / source.name
     source.rename(processing)
+    command = bridge.validate_command(
+        json.loads(processing.read_text(encoding="utf-8"))
+    )
+    observation = command["action"] in {
+        "probe_connection", "get_render_queue", "get_current_project"
+    }
     tracker = SDKTracker()
     resolve = tracker.wrap(resolve)
-    state = bridge.collect_bridge_state(resolve)
-    bridge._apply_verified_capabilities(state, directories["state"])
-    augment_sdk_state(
-        state,
-        resolve,
-        directories["state"],
-        discover=True,
-        transport="python_sdk",
-    )
+    state = {} if observation else bridge.collect_bridge_state(resolve)
+    if not observation:
+        bridge._apply_verified_capabilities(state, directories["state"])
+        augment_sdk_state(
+            state,
+            resolve,
+            directories["state"],
+            discover=True,
+            transport="python_sdk",
+        )
     bridge.process_command_file(
         processing,
         directories["responses"] / source.name,
@@ -75,6 +82,8 @@ def main() -> int:
             "mutations_sent": tracker.mutations_sent,
         },
     )
+    if observation:
+        return 0
     try:
         augment_sdk_state(state, resolve, directories["state"], transport="python_sdk")
         bridge.publish_bridge_state(

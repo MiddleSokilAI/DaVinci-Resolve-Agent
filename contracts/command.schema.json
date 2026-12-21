@@ -86,7 +86,9 @@
         "export_project_backup",
         "prepare_timeline_review",
         "get_audio_channel_mapping",
-        "recover_xml_timeline_import"
+        "recover_xml_timeline_import",
+        "probe_connection",
+        "get_render_queue"
       ]
     },
     "arguments": {
@@ -1401,6 +1403,43 @@
           }
         }
       }
+    },
+{
+  "if": {
+    "properties": {
+      "action": {
+        "const": "get_render_queue"
+      }
     }
+  },
+  "then": {
+    "properties": {
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expected_project_id"
+        ],
+        "properties": {
+          "expected_project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "timeline_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "job_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      }
+    }
+  }
+}
   ]
 }

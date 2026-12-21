@@ -17,12 +17,13 @@ from mcp.types import CallToolResult, TextContent, Tool
 from agent.application import AgentApplication
 from agent.bridge_state import load_bridge_state
 from agent.capabilities import WORKFLOWS, workflow_capabilities
-from agent.client import AgentClientError, FilesystemCommandClient
+from agent.client import AgentClientError, CommandTimeoutError, FilesystemCommandClient
 from agent.contracts import validate_contract
 from agent.media import MediaPolicy, MediaPolicyError
 from agent.paths import runtime_directory
 from agent.workflow_audit import WorkflowAuditLog
 from mcp_server.managed_marker import ManagedMarkerServer, _complete_work, _error
+from mcp_server.observation import bounded_read
 from mcp_server.project_support import OPTIONAL_PROJECT_SUPPORT
 from mcp_server.server import create_server as create_primary
 from mcp_server.server import render_tool_error
@@ -327,23 +328,55 @@ class AutomaticServer(MCPServer[Any]):
                 await asyncio.sleep(0.2)
 
     async def _capabilities(self, arguments: dict[str, Any]) -> CallToolResult:
+        tools = await self.list_tools()
+        try:
+            return await bounded_read(
+                self._capability_reports(arguments),
+                arguments.get("timeout_seconds", 30),
+            )
+        except TimeoutError:
+            report = workflow_capabilities(
+                backend="python",
+                tools=[tool.name for tool in tools],
+                connected=None,
+                evidence="NATIVE_OBSERVATION_TIMEOUT",
+                mutation_blocker="native_verification_pending",
+            )
+            report["backend"] = "auto"
+            report["limitations"].append(
+                "The read deadline elapsed. Native liveness remains unknown; "
+                "no project open, bootstrap, render or recovery was requested."
+            )
+            return CallToolResult(
+                content=[TextContent(type="text", text=json.dumps(report))],
+                structured_content=report,
+            )
+
+    async def _capability_reports(self, arguments: dict[str, Any]) -> CallToolResult:
         verify = arguments.get("verify_connection", False)
-        marker_arguments = dict(arguments)
+        marker_arguments = {**arguments, "verify_connection": False}
         connection_error = None
+        project = None
         if verify:
             try:
-                await self._ready(allow_project_open=False)
+                if not self.profile.enabled:
+                    raise AutomaticConnectionError("AUTOMATIC_CONNECTION_DISABLED")
+                # Exactly one canonical getter, against an existing session.
+                # Discovery never opens projects or bootstraps during rendering.
+                project = await asyncio.to_thread(
+                    FilesystemCommandClient(self.profile.runtime_base).request,
+                    provider="resolve",
+                    action="probe_connection",
+                    timeout_seconds=arguments.get("timeout_seconds", 30),
+                )
+            except CommandTimeoutError as error:
+                raise TimeoutError("Native observation remains pending.") from error
             except (OSError, RuntimeError, ValueError) as error:
                 connection_error = getattr(error, "code", "automatic_connection_failed")
-                arguments = {**arguments, "verify_connection": False}
-                if connection_error in {
-                    "PROJECT_CLOSED",
-                    "PROJECT_CLOSE_REQUIRES_RECOVERY",
-                    "PROJECT_CREATION_REQUIRES_RECOVERY",
-                }:
-                    marker_arguments = {**marker_arguments, "verify_connection": False}
         tools = await self.list_tools()
-        primary = await self.primary.call_tool("video_agent_capabilities", arguments)
+        primary = await self.primary.call_tool(
+            "video_agent_capabilities", {**arguments, "verify_connection": False}
+        )
         marker = await self.marker.call_tool(
             "video_agent_capabilities", marker_arguments
         )
@@ -353,6 +386,23 @@ class AutomaticServer(MCPServer[Any]):
                 candidate = result.structured_content
                 if "workflows" in candidate:
                     reports.append(candidate)
+        if verify and connection_error is None and isinstance(project, dict):
+            try:
+                state = load_bridge_state(self.profile.runtime_base)
+            except (OSError, RuntimeError, ValueError):
+                state = {}
+            reports.insert(
+                0,
+                workflow_capabilities(
+                    backend="python",
+                    tools=[tool.name for tool in tools],
+                    connected=True,
+                    evidence="fresh_native_request",
+                    project=project,
+                    native_capabilities=state.get("capabilities", {}),
+                    media_roots_configured=bool(self.profile.media_roots),
+                ),
+            )
         if not reports:
             reports = [
                 workflow_capabilities(
@@ -386,8 +436,21 @@ class AutomaticServer(MCPServer[Any]):
             if candidate.get("project") and candidate["project"].get("id"):
                 report["project"] = candidate["project"]
         report["workflows"] = list(rows.values())
+        if verify and connection_error is None and isinstance(project, dict):
+            report.update(
+                connected=True, evidence="fresh_native_request", project=project
+            )
         if connection_error and report.get("connected") is not True:
-            report.update(connected=False, evidence=str(connection_error)[:64])
+            report.update(
+                connected=False
+                if connection_error in {
+                    "AUTOMATIC_CONNECTION_DISABLED", "NO_ACTIVE_PROJECT",
+                    "PROJECT_CLOSED",
+                }
+                else None,
+                evidence=str(connection_error)[:64],
+                mutation_blocker="native_verification_pending",
+            )
             for row in report["workflows"]:
                 if row["scope"] == "resolve" and row["supported"]:
                     if row["workflow"] == "project_creation" and connection_error in {
@@ -400,6 +463,15 @@ class AutomaticServer(MCPServer[Any]):
                         continue
                     row.update(
                         available=False, status="blocked", reason=connection_error
+                    )
+        if any(candidate.get("mutation_blocker") == "project_open_verification_pending"
+               for candidate in reports):
+            report["mutation_blocker"] = "project_open_verification_pending"
+            for row in report["workflows"]:
+                if row["scope"] == "resolve" and row["requires_confirmation"]:
+                    row.update(
+                        available=False, status="blocked",
+                        reason="project_open_verification_pending",
                     )
         validate_contract("workflow-capabilities", report)
         return CallToolResult(
@@ -463,6 +535,26 @@ class AutomaticServer(MCPServer[Any]):
                 return _error("INVALID_ARGUMENTS", str(error))
         if name == "video_agent_capabilities":
             return await _complete_work(self._capabilities(arguments))
+        if name == "resolve_get_project":
+            # Diagnostics report the original write fence before any bootstrap.
+            try:
+                return await bounded_read(
+                    self.primary.call_tool(name, arguments, context),
+                    arguments.get("timeout_seconds", 30),
+                )
+            except (TimeoutError, CommandTimeoutError):
+                evidence = dict(
+                    code="NATIVE_OBSERVATION_TIMEOUT", state="pending", connected=None,
+                    native_write_requested=False,
+                )
+                return CallToolResult(
+                    content=[TextContent(type="text", text=json.dumps(evidence))],
+                    structured_content=evidence, is_error=True,
+                )
+            except (OSError, RuntimeError, ValueError) as error:
+                return _error(
+                    getattr(error, "code", "NATIVE_OBSERVATION_FAILED"), str(error),
+                )
         if name == "resolve_free_connection_status":
             return await self._connection_status(arguments, context)
         if name == "resolve_create_project":
@@ -486,9 +578,12 @@ class AutomaticServer(MCPServer[Any]):
             or name.startswith("resolve_")
             and not name.startswith("resolve_free_")
         ) and name not in {
-            "resolve_verify_render_output", "resolve_preview_xml_timeline",
+            "resolve_verify_render_output",
+            "resolve_preview_xml_timeline",
             "resolve_inspect_xml_timeline_import",
             "resolve_recover_xml_timeline_import",
+            "resolve_get_render_queue",
+            "resolve_verify_native_render_output",
         }
         import_key = arguments.get("idempotency_key")
         known_import = False
