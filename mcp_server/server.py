@@ -331,7 +331,6 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
         except (AgentClientError, ValueError, RuntimeError) as error:
             return render_tool_error(error)
 
-
     @server.tool(annotations=WRITE_TOOL)
     async def resolve_save_project(
         expected_project_id: str,
@@ -346,7 +345,6 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
             timeout_seconds,
         )
 
-
     @server.tool(annotations=WRITE_TOOL)
     async def resolve_export_project_backup(
         expected_project_id: str,
@@ -360,7 +358,6 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
             idempotency_key,
             timeout_seconds,
         )
-
 
     @server.tool(annotations=WRITE_TOOL)
     async def resolve_prepare_timeline_review(
@@ -377,7 +374,6 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
             timeout_seconds,
         )
 
-
     @server.tool(annotations=READ_ONLY_TOOL)
     async def resolve_get_audio_channel_mapping(
         expected_project_id: str,
@@ -391,7 +387,6 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
             None,
             timeout_seconds,
         )
-
 
     @server.tool(annotations=WRITE_TOOL)
     async def resolve_recover_xml_timeline_import(
@@ -411,6 +406,7 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
             None,
             timeout_seconds,
         )
+
     @server.tool(annotations=READ_ONLY_TOOL)
     async def resolve_preview_xml_timeline(
         xml_path: str, name: str, media_roots: list[str]
@@ -425,7 +421,6 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
         except (AgentClientError, ValueError, RuntimeError) as error:
             return render_tool_error(error)
 
-
     @server.tool(annotations=READ_ONLY_TOOL)
     async def resolve_inspect_xml_timeline_import(
         idempotency_key: str,
@@ -439,7 +434,6 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
             )
         except (AgentClientError, ValueError, RuntimeError) as error:
             return render_tool_error(error)
-
 
     @server.tool(annotations=WRITE_TOOL)
     async def resolve_import_xml_timeline(
@@ -472,7 +466,6 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
             )
         except (AgentClientError, ValueError, RuntimeError) as error:
             return render_tool_error(error)
-
 
     @server.tool(annotations=WRITE_TOOL)
     async def resolve_import_media(
@@ -819,6 +812,87 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
                     idempotency_key=idempotency_key,
                     output_directory=output_directory,
                 )
+            )
+        except (AgentClientError, ValueError) as error:
+            return render_tool_error(error)
+
+    @server.tool(annotations=READ_ONLY_TOOL)
+    async def resolve_get_render_queue(
+        expected_project_id: str,
+        timeline_id: str | None = None,
+        job_id: str | None = None,
+        timeout_seconds: float = 7,
+    ) -> CallToolResult:
+        """Read native queue/progress, including manual Deliver jobs, without bootstrap.
+
+        A deadline returns NATIVE_OBSERVATION_TIMEOUT: waiting, not disconnected.
+        No timeline selection, recovery, job creation or render start is performed.
+        """
+        from mcp_server.observation import bounded_read
+
+        try:
+            return render_tool_result(
+                await bounded_read(
+                    asyncio.to_thread(
+                        service.resolve_get_render_queue,
+                        expected_project_id,
+                        timeline_id=timeline_id,
+                        job_id=job_id,
+                        timeout_seconds=timeout_seconds,
+                    ),
+                    timeout_seconds,
+                )
+            )
+        except (TimeoutError, CommandTimeoutError):
+            return render_tool_result(
+                {
+                    "state": "pending",
+                    "code": "NATIVE_OBSERVATION_TIMEOUT",
+                    "connected": None,
+                    "project_id": expected_project_id,
+                    "native_write_requested": False,
+                }
+            )
+        except (AgentClientError, ValueError) as error:
+            return render_tool_error(error)
+
+    @server.tool(annotations=READ_ONLY_TOOL)
+    async def resolve_verify_native_render_output(
+        expected_project_id: str,
+        timeline_id: str,
+        job_id: str,
+        output_file: str,
+        timeout_seconds: float = 7,
+    ) -> CallToolResult:
+        """Check the exact manual/native MP4's path, completion and non-empty size.
+
+        Reports media_decoded=false: this is file/queue proof, not visual QC.
+        Never prepares, starts or restarts a render.
+        """
+        from mcp_server.observation import bounded_read
+
+        try:
+            return render_tool_result(
+                await bounded_read(
+                    asyncio.to_thread(
+                        service.resolve_verify_native_render_output,
+                        expected_project_id,
+                        timeline_id,
+                        job_id,
+                        output_file,
+                        timeout_seconds=timeout_seconds,
+                    ),
+                    timeout_seconds,
+                )
+            )
+        except (TimeoutError, CommandTimeoutError):
+            return render_tool_result(
+                {
+                    "state": "pending",
+                    "code": "NATIVE_OBSERVATION_TIMEOUT",
+                    "verified": False,
+                    "native_write_requested": False,
+                }
             )
         except (AgentClientError, ValueError) as error:
             return render_tool_error(error)

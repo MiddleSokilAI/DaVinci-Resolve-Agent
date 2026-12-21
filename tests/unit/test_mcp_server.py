@@ -1581,6 +1581,8 @@ def test_mcp_exposes_fixed_m5_tool_surface() -> None:
         "resolve_export_project_backup",
         "resolve_prepare_timeline_review",
         "resolve_get_audio_channel_mapping",
+        "resolve_get_render_queue",
+        "resolve_verify_native_render_output",
         "resolve_import_media",
         "resolve_create_project",
         "resolve_close_project",

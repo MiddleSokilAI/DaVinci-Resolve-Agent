@@ -16,6 +16,7 @@ from bridges.resolve import ResolveBridge as bridge
 from providers.resolve.lua_editing import atomic_json
 from providers.resolve.preset_channel import PresetSDKChannel
 from providers.resolve.remote_sdk import RemoteSDK, SDKChannel
+from providers.resolve.render_observation import OBSERVATIONS
 from providers.resolve.sdk_capabilities import augment_sdk_state
 
 
@@ -109,7 +110,12 @@ class SDKCommandClient(FilesystemCommandClient):
         processing = self._layout.processing / path.name
         path.rename(processing)
         try:
-            sdk = RemoteSDK(self.channel_factory(operation, timeout_seconds))
+            observation = command["action"] in OBSERVATIONS
+            sdk = RemoteSDK(
+                self.channel_factory(operation, timeout_seconds),
+                fresh_reads=frozenset({"GetCurrentProject"})
+                if observation else frozenset(),
+            )
             native = sdk.root()
             if self.expected_project_id is not None:
                 project = native.GetProjectManager().GetCurrentProject()
@@ -117,14 +123,15 @@ class SDKCommandClient(FilesystemCommandClient):
                     raise BridgeProtocolError(
                         "Import retry project changed; no native write was sent."
                     )
-            state = bridge.collect_bridge_state(native)
-            bridge._apply_verified_capabilities(state, directories["state"])
-            augment_sdk_state(
-                state,
-                native,
-                directories["state"],
-                discover=command["action"] == "get_capabilities",
-            )
+            state = {} if observation else bridge.collect_bridge_state(native)
+            if not observation:
+                bridge._apply_verified_capabilities(state, directories["state"])
+                augment_sdk_state(
+                    state,
+                    native,
+                    directories["state"],
+                    discover=command["action"] == "get_capabilities",
+                )
             bridge.process_command_file(
                 processing,
                 response_path,
@@ -147,6 +154,8 @@ class SDKCommandClient(FilesystemCommandClient):
             # The canonical command has already backed up, read back and
             # persisted its outcome. Optional discovery/state refresh must not
             # turn that known result into an uncertain write or a lost response.
+            if observation:
+                return self._read_response(command_id, response_path)
             try:
                 augment_sdk_state(state, native, directories["state"])
                 bridge.publish_bridge_state(

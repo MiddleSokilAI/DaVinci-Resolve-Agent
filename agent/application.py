@@ -740,6 +740,7 @@ class EditingRecipeWorkflow(Protocol):
         timeout_seconds: float = 30,
     ) -> dict[str, Any]: ...
 
+
 class VisualTreatmentService(Protocol):
     """Bounded title and static reframing workflow boundary."""
 
@@ -1408,7 +1409,6 @@ class AgentApplication:
             raise ValueError("XML preview requires a resolved media scope.")
         return preview(xml_path, name, media_roots, roots)
 
-
     def resolve_import_xml_timeline(
         self,
         xml_path: str,
@@ -1453,7 +1453,6 @@ class AgentApplication:
         if not isinstance(result, dict):
             raise ValueError("Invalid XML import response.")
         return result
-
 
     def resolve_background_operation(
         self, action: str, arguments: dict[str, Any], *,
@@ -1505,7 +1504,6 @@ class AgentApplication:
                 "acknowledged and read back before any further write."
             ),
         }
-
 
     def resolve_import_media(
         self,
@@ -1994,6 +1992,78 @@ class AgentApplication:
             idempotency_key=idempotency_key,
             **destination,
         )
+
+    def resolve_get_render_queue(
+        self,
+        expected_project_id: str,
+        *,
+        timeline_id: str | None = None,
+        job_id: str | None = None,
+        timeout_seconds: float = 7,
+    ) -> dict[str, Any]:
+        """Observe native/manual jobs without bootstrap or timeline selection."""
+        args = {"expected_project_id": expected_project_id}
+        if timeline_id is not None:
+            args["timeline_id"] = timeline_id
+        if job_id is not None:
+            args["job_id"] = job_id
+        return self.resolve_background_operation(
+            "get_render_queue", args, timeout_seconds=timeout_seconds
+        )
+
+    def resolve_verify_native_render_output(
+        self,
+        expected_project_id: str,
+        timeline_id: str,
+        job_id: str,
+        output_file: str,
+        *,
+        timeout_seconds: float = 7,
+    ) -> dict[str, Any]:
+        """Verify an exact completed native/manual MP4 against its queue descriptor."""
+        policy = self._media_policy or MediaPolicy.from_local_config()
+        path = Path(policy.validate_files([output_file])[0])
+        queue = self.resolve_get_render_queue(
+            expected_project_id,
+            timeline_id=timeline_id,
+            job_id=job_id,
+            timeout_seconds=timeout_seconds,
+        )
+        row = queue["jobs"][0]
+        job = row["job"]
+        if not row["timeline_binding_verified"] or row["timeline_id"] != timeline_id:
+            raise ValueError("Native job timeline binding is not verified.")
+        before = path.stat()
+        expected = (
+            Path(str(job.get("TargetDir", ""))) / str(job.get("OutputFilename", ""))
+        ).resolve()
+        if expected != path:
+            raise ValueError("The supplied output file differs from the native job.")
+        result = verify_render_output(
+            dict(
+                job_id=job_id,
+                job=job,
+                status=row["status"],
+                rendering_in_progress=queue["rendering_in_progress"],
+            ),
+            expected_directory=path.parent,
+        )
+        # A non-empty file is not decoded-media proof. Keep the scope explicit.
+        after = path.stat()
+        unchanged = (before.st_size, before.st_mtime_ns) == (
+            after.st_size,
+            after.st_mtime_ns,
+        )
+        status = str(row["status"].get("JobStatus", "")).casefold()
+        terminal = status in {"complete", "completed"}
+        result["validation"].update(
+            native_job_completed=terminal,
+            unchanged_during_check=unchanged,
+            media_decoded=False,
+        )
+        result["validation"]["passed"] &= terminal and unchanged
+        result.update(project_id=expected_project_id, timeline_id=timeline_id)
+        return result
 
     def resolve_get_render_job_status(
         self,

@@ -240,8 +240,9 @@ def test_concurrent_catalogue_startup_is_serialized(tmp_path: Path) -> None:
     assert (profile.state_directory / "catalogue-runtime/session.json").is_file()
 
 
+@pytest.mark.parametrize("verify", [False, True])
 def test_capabilities_pin_active_session_and_respect_pending_project_open(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verify: bool,
 ) -> None:
     profile = profile_at(tmp_path)
     first, second = active_at(profile, "first"), active_at(profile, "second")
@@ -257,7 +258,7 @@ def test_capabilities_pin_active_session_and_respect_pending_project_open(
 
     async def scenario() -> None:
         report = await call_result(server, "video_agent_capabilities", {
-            "verify_connection": True
+            "verify_connection": verify
         })
         assert not report.is_error
         assert report.structured_content is not None
@@ -265,13 +266,13 @@ def test_capabilities_pin_active_session_and_respect_pending_project_open(
         assert "resolve_free_open_project" in report.structured_content[
             "registered_tools"
         ]
-        assert requests == [first["runtime"]]
+        assert requests == ([first["runtime"]] if verify else [])
         selected["active"] = second
         monkeypatch.setattr(module, "pending_project_open", lambda profile: {
             "pending": True
         })
         report = await call_result(server, "video_agent_capabilities", {
-            "verify_connection": True
+            "verify_connection": verify
         })
         assert report.structured_content is not None
         assert report.structured_content["session"] == second["session"]
@@ -281,7 +282,7 @@ def test_capabilities_pin_active_session_and_respect_pending_project_open(
         for workflow in report.structured_content["workflows"]:
             if workflow["requires_confirmation"]:
                 assert workflow["available"] is False
-        assert requests == [first["runtime"], second["runtime"]]
+        assert requests == ([first["runtime"], second["runtime"]] if verify else [])
         assert report.content[0].type == "text"
         assert json.loads(report.content[0].text) == report.structured_content
 

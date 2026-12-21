@@ -253,6 +253,25 @@ class ManagedMarkerServer(MCPServer[Any]):
             )
         return self._backends[key]
 
+    def _capability_context(
+        self, result: CallToolResult | InputRequiredResult,
+        definitions: dict[str, Tool],
+    ) -> CallToolResult | InputRequiredResult:
+        """Keep pending project-open fences in cached and fresh capability reports."""
+        if isinstance(result, CallToolResult) and result.structured_content is not None:
+            report = result.structured_content
+            report["registered_tools"] = sorted(definitions)
+            if pending_project_open(self.profile)["pending"]:
+                report["mutation_blocker"] = "project_open_verification_pending"
+                for workflow in report["workflows"]:
+                    if workflow["requires_confirmation"] and workflow["supported"]:
+                        workflow.update(
+                            available=False, status="blocked",
+                            reason="project_open_verification_pending",
+                        )
+            result.content = [TextContent(type="text", text=json.dumps(report))]
+        return result
+
     async def list_tools(self) -> list[Tool]:
         tools = await self._catalogue.list_tools()
         return [*tools, Tool(
@@ -383,6 +402,32 @@ class ManagedMarkerServer(MCPServer[Any]):
                 )
             except ValueError as error:
                 return _error("INVALID_INPUT", str(error))
+        if name == "video_agent_capabilities" and not arguments.get(
+            "verify_connection"
+        ):
+            # Cached diagnostics require no native/operation gate. During a
+            # render the owner can legitimately hold that gate for minutes.
+            active = await asyncio.to_thread(read_active, self.profile)
+            if active and active["phase"] == "connected":
+                try:
+                    cached_backend = self._backend(Path(active["runtime"]))
+                    cached_result = await cached_backend.call_tool(
+                        name, arguments, context
+                    )
+                    return self._capability_context(cached_result, definitions)
+                except ProjectOpenError as error:
+                    return _error(error.code, str(error))
+            report = workflow_capabilities(
+                backend="free_marker",
+                tools=list(definitions),
+                connected=None,
+                evidence="managed_session_unavailable",
+                mutation_blocker="bootstrap_waiting",
+            )
+            return CallToolResult(
+                content=[TextContent(type="text", text=json.dumps(report))],
+                structured_content=report,
+            )
         # The nonblocking file gate serializes other chats and the supervisor.
         try:
             async with _wait_operation(
@@ -462,27 +507,8 @@ class ManagedMarkerServer(MCPServer[Any]):
                     backend_result = await _complete_work(
                         backend.call_tool(name, arguments, context)
                     )
-                    if (name == "video_agent_capabilities"
-                            and isinstance(backend_result, CallToolResult)
-                            and backend_result.structured_content is not None):
-                        report = backend_result.structured_content
-                        report["registered_tools"] = sorted(definitions)
-                        if pending_project_open(self.profile)["pending"]:
-                            report["mutation_blocker"] = (
-                                "project_open_verification_pending"
-                            )
-                            for workflow in report["workflows"]:
-                                if workflow["requires_confirmation"] and workflow[
-                                    "supported"
-                                ]:
-                                    workflow.update(
-                                        available=False, status="blocked",
-                                        reason="project_open_verification_pending",
-                                    )
-                        # Keep human-readable and structured results identical.
-                        backend_result.content = [TextContent(
-                            type="text", text=json.dumps(report)
-                        )]
+                    if name == "video_agent_capabilities":
+                        return self._capability_context(backend_result, definitions)
                     return backend_result
         except OriginalGenerationRequired as error:
             return _error("ORIGINAL_GENERATION_REQUIRED", str(error))

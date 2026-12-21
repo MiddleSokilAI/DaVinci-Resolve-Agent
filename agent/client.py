@@ -126,7 +126,15 @@ class FilesystemCommandClient:
             "command_id": command_id,
             "idempotency_key": stable_key,
             "created_at": now.isoformat().replace("+00:00", "Z"),
-            "expires_at": (now + timedelta(seconds=timeout_seconds + 5))
+            "expires_at": (
+                now
+                + timedelta(
+                    seconds=timeout_seconds
+                    + (0 if action in {
+                        "probe_connection", "get_render_queue", "get_current_project"
+                    } else 5)
+                )
+            )
             .isoformat()
             .replace("+00:00", "Z"),
             "provider": provider,

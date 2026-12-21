@@ -198,7 +198,16 @@ return function(api, root, session, decode_json, policy, read_request, project_c
                 end
             end
         end
-        for _,call in ipairs(prefetch[kind] or {}) do
+        local observing=operation and (operation.action=='probe_connection' or
+            operation.action=='get_render_queue' or operation.action=='get_current_project')
+        local calls=prefetch[kind] or {}
+        if observing then
+            calls=({Resolve={{'GetProjectManager'}},
+                ProjectManager={{'GetCurrentProject'}},
+                Project={{'GetUniqueId'},{'GetName'}},
+                Timeline={{'GetUniqueId'},{'GetName'}}})[kind] or {}
+        end
+        for _,call in ipairs(calls) do
             local name=call[1]
             local f=sdk_function(value,name)
             if f then
@@ -212,7 +221,7 @@ return function(api, root, session, decode_json, policy, read_request, project_c
                 end
             end
         end
-        if kind=='Project' then
+        if kind=='Project' and not observing then
             local count=value:GetTimelineCount()
             if type(count)=='number' and count<=128 then
                 for index=1,count do

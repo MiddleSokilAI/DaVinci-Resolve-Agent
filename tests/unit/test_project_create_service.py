@@ -15,6 +15,7 @@ import pytest
 from mcp import Client
 
 import providers.resolve.project_create_service as creation_module
+from agent.client import BridgeCommandError, FilesystemCommandClient
 from mcp_server.automatic import AutomaticServer
 from mcp_server.managed_marker import claim_write_key
 from providers.resolve.automatic_connection import (
@@ -919,10 +920,13 @@ def test_no_active_project_does_not_report_cold_creation_as_blocked(
     f = Fixture(tmp_path)
     server = AutomaticServer(f.profile, start_worker=False)
 
-    async def ready(**kwargs: Any) -> None:
-        raise AutomaticConnectionError("NO_ACTIVE_PROJECT")
+    def probe(self: Any, **kwargs: Any) -> None:
+        assert kwargs["action"] == "probe_connection"
+        raise BridgeCommandError(
+            code="NO_ACTIVE_PROJECT", message="No native project", retryable=False
+        )
 
-    monkeypatch.setattr(server, "_ready", ready)
+    monkeypatch.setattr(FilesystemCommandClient, "request", probe)
     result = asyncio.run(server.call_tool("video_agent_capabilities", {
         "verify_connection": True,
     }))
@@ -998,13 +1002,18 @@ def test_capabilities_readiness_does_not_open_history(
     server = AutomaticServer(f.profile, start_worker=False)
     observed: list[Any] = []
 
-    def ensure(**kwargs: Any) -> Any:
+    def probe(self: Any, **kwargs: Any) -> Any:
         observed.append(kwargs)
-        raise RuntimeError("No active native project")
+        raise BridgeCommandError(
+            code="NO_ACTIVE_PROJECT", message="No native project", retryable=False
+        )
 
-    monkeypatch.setattr(server.connection, "ensure", ensure)
+    monkeypatch.setattr(FilesystemCommandClient, "request", probe)
+    monkeypatch.setattr(
+        server.connection, "ensure", lambda **_: pytest.fail("No native bootstrap")
+    )
     result = asyncio.run(
         server.call_tool("video_agent_capabilities", {"verify_connection": True})
     )
     assert not result.is_error
-    assert observed and observed[0]["allow_project_open"] is False
+    assert len(observed) == 1 and observed[0]["action"] == "probe_connection"

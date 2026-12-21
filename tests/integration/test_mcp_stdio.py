@@ -55,6 +55,8 @@ def test_installed_mcp_server_supports_stdio_handshake() -> None:
         "resolve_export_project_backup",
         "resolve_prepare_timeline_review",
         "resolve_get_audio_channel_mapping",
+        "resolve_get_render_queue",
+        "resolve_verify_native_render_output",
         "resolve_import_media",
         "resolve_create_timeline",
         "resolve_create_project",

@@ -171,12 +171,14 @@ def setup_worker(
         "session": session,
         "generation": session,
         "phase": "connected",
+        "process": {"pid": 123, "creation_time": "fixture-token"},
     }
     native = FakeResolve()
     worker = SDKWorker(profile)
     monkeypatch.setattr(worker.connection, "ensure", lambda **kwargs: active)
     monkeypatch.setattr(worker, "_external_available", lambda active: False)
     monkeypatch.setattr(module, "read_active", lambda profile: active)
+    monkeypatch.setattr(module, "process_alive", lambda process: True)
     monkeypatch.setattr(module, "LuaSnapshotClient", lambda root: SimpleNamespace(
         request=lambda *args: {"project": {"id": native.project.GetUniqueId()}},
     ))
