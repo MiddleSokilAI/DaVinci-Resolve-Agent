@@ -173,7 +173,7 @@ def validate_batch(a: dict[str, Any], roots: list[Path]) -> dict[str, Any]:
     maximum = 256 if edges else 128
     if not isinstance(c["groups"], list) or not 1 <= len(c["groups"]) <= maximum:
         raise ValueError(f"Provide 1 to {maximum} groups.")
-    normalized = []
+    normalized: list[dict[str, Any]] = []
     previous_index = 0
     previous_end = c["expected_timeline_start"]
     cuts = 0

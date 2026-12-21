@@ -116,10 +116,13 @@ def test_wrong_creation_identity_remains_uncertain_and_blocks_new_write(
         LuaSnapshotClient(root).request("create_project", 30, **arguments())
     assert receipt(root)["status"] == "pending"
     assert (root / "inbox").exists()
+    repeated: dict[str, Any] = dict(
+        arguments(), idempotency_key="do-not-create-again"
+    )
     with pytest.raises(RuntimeError):
         LuaSnapshotClient(root).request(
             "create_project", 30,
-            **(arguments() | {"idempotency_key": "do-not-create-again"}),
+            **repeated,
         )
     assert len(commands) == 1
 

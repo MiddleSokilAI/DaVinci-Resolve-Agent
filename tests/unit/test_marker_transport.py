@@ -188,13 +188,17 @@ def test_uncertain_write_resumes_original_ack_without_republication(
     diagnostics = inspect_pending(root)
     assert diagnostics["pending_receipts"][0]["command_id"] == original.identity
     assert diagnostics["inbox"]["id"] == original.identity
+    changed_key: dict[str, Any] = dict(arguments, idempotency_key="different")
     with pytest.raises(RuntimeError, match="uncertain"):
         client.request(
-            "create_timeline", 0.01, **dict(arguments, idempotency_key="different")
+            "create_timeline", 0.01, **changed_key
         )
+    changed_arguments: dict[str, Any] = dict(
+        arguments, arguments={"name": "Changed"}
+    )
     with pytest.raises(ValueError, match="different arguments"):
         client.request(
-            "create_timeline", 0.01, **dict(arguments, arguments={"name": "Changed"})
+            "create_timeline", 0.01, **changed_arguments
         )
     # The late native result belongs to the original ID and requires its backup.
     snapshot(root / f"{original.identity}.before.drp")
