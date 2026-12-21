@@ -70,9 +70,10 @@ def test_completed_write_replays_after_client_restart_without_new_export(
     replay = LuaSnapshotClient(root).request("create_timeline", 3, **kwargs)
     assert replay["replayed"] and replay["backup_path"] == first["backup_path"]
     assert set(root.glob("*.drp")) == before
+    conflicting: dict[str, Any] = dict(kwargs, arguments={"name": "Other"})
     with pytest.raises(ValueError, match="different arguments"):
         LuaSnapshotClient(root).request(
-            "create_timeline", 3, **dict(kwargs, arguments={"name": "Other"})
+            "create_timeline", 3, **conflicting
         )
 
 
@@ -355,11 +356,14 @@ def test_duplicate_receipt_binds_source_and_replays_without_second_copy(
     replay = LuaSnapshotClient(root).request("duplicate_timeline", 1, **kwargs)
     assert replay["replayed"] and replay["backup_path"] == result["backup_path"]
     assert len(list(root.glob("*.before.drp"))) == 1
+    conflicting: dict[str, Any] = dict(
+        kwargs, arguments=dict(args, source_timeline_name="Different")
+    )
     with pytest.raises(ValueError, match="different arguments"):
         LuaSnapshotClient(root).request(
             "duplicate_timeline",
             1,
-            **dict(kwargs, arguments=dict(args, source_timeline_name="Different")),
+            **conflicting,
         )
 
 

@@ -332,9 +332,12 @@ def test_render_range_is_bound_to_receipt_and_preserves_full_default(
         worker.join(4)
     assert result["arguments"] == args
     assert LuaSnapshotClient(root).request("prepare_render", 1, **kwargs)["replayed"]
+    conflicting: dict[str, Any] = dict(
+        kwargs, arguments=dict(args, end_frame=217561)
+    )
     with pytest.raises(ValueError, match="different arguments"):
         LuaSnapshotClient(root).request(
-            "prepare_render", 1, **dict(kwargs, arguments=dict(args, end_frame=217561))
+            "prepare_render", 1, **conflicting
         )
 
 
@@ -369,10 +372,11 @@ def test_selected_lua_render_parent_is_reserved_and_replay_bound(
     assert client.request("prepare_render", 1, **kwargs)["replayed"]
     other = destination / "other"
     other.mkdir()
+    conflicting: dict[str, Any] = dict(
+        kwargs, arguments=dict(args, output_directory=other.as_posix()),
+    )
     with pytest.raises(ValueError, match="different arguments"):
-        client.request("prepare_render", 1, **dict(
-            kwargs, arguments=dict(args, output_directory=other.as_posix()),
-        ))
+        client.request("prepare_render", 1, **conflicting)
     output.write_bytes(b"do not overwrite")
     with pytest.raises(ValueError, match="no longer empty"):
         client.request(
