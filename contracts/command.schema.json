@@ -87,6 +87,7 @@
         "prepare_timeline_review",
         "get_audio_channel_mapping",
         "recover_xml_timeline_import",
+        "recover_subtitles_from_audio",
         "probe_connection",
         "get_render_queue"
       ]
@@ -1352,7 +1353,8 @@
         "properties": {
           "action": {
             "enum": [
-              "recover_xml_timeline_import"
+              "recover_xml_timeline_import",
+              "recover_subtitles_from_audio"
             ]
           }
         }

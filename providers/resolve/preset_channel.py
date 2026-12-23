@@ -115,8 +115,13 @@ class PresetSDKChannel:
             "get_current_project",
         }
         remaining = self.timeout_seconds
-        if observation:
-            remaining = min(remaining, self.operation["expires"] - time.time())
+        # The synchronous caption engine can take much longer than a getter.
+        # Honor the caller's remaining budget on this one mutation only.
+        caption = (self.operation.get("action") == "create_subtitles_from_audio"
+                   and payload.get("method") == "CreateSubtitlesFromAudio")
+        if caption or observation:
+            remaining = min(600.0 if caption else remaining,
+                            self.operation["expires"] - time.time())
             if remaining <= 0:
                 raise CommandTimeoutError(self.operation["id"], self.timeout_seconds)
         identity = uuid4().hex
@@ -152,13 +157,14 @@ class PresetSDKChannel:
             encoded[i : i + 2000].decode("ascii") for i in range(0, len(encoded), 2000)
         ]
         slot: MarkerSlot | None = None
+        packet_timeout = remaining if caption else self.timeout_seconds
         for index, part in enumerate(parts, 1):
             message_id = uuid4().hex
             packet = {
                 "session": self.session,
                 "id": message_id,
                 "action": "ping",
-                "expires": math.ceil(time.time() + self.timeout_seconds + 2),
+                "expires": math.ceil(time.time() + packet_timeout + 2),
                 "arguments": {
                     "sdk": {
                         "id": identity,

@@ -582,24 +582,26 @@ class AutomaticServer(MCPServer[Any]):
             "resolve_preview_xml_timeline",
             "resolve_inspect_xml_timeline_import",
             "resolve_recover_xml_timeline_import",
+            "resolve_recover_subtitles_from_audio",
             "resolve_get_render_queue",
             "resolve_verify_native_render_output",
         }
-        import_key = arguments.get("idempotency_key")
-        known_import = False
-        if (name in {"resolve_import_media", "resolve_import_xml_timeline"}
-                and isinstance(import_key, str)
-                and import_key):
+        write_key = arguments.get("idempotency_key")
+        known_write = False
+        if (name in {"resolve_import_media", "resolve_import_xml_timeline",
+                     "resolve_create_subtitles_from_audio"}
+                and isinstance(write_key, str)
+                and write_key):
             owner = self.profile.state_directory / "sdk-write-owners" / (
-                hashlib.sha256(import_key.encode()).hexdigest() + ".json")
+                hashlib.sha256(write_key.encode()).hexdigest() + ".json")
             try:
                 owner.lstat()
                 # Existence routes to the coordinator, never authorizes a retry.
                 # It validates even corrupt/linked owners before any native work.
-                known_import = True
+                known_write = True
             except FileNotFoundError:
                 pass
-        if native and name != "resolve_close_project" and not known_import:
+        if native and name != "resolve_close_project" and not known_write:
             if name in primary:
                 try:
                     await _complete_work(self._ready())

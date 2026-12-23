@@ -81,6 +81,7 @@ ALLOWED_ACTIONS = {
     "prepare_timeline_review",
     "get_audio_channel_mapping",
     "recover_xml_timeline_import",
+    "recover_subtitles_from_audio",
     "import_xml_timeline",
     "close_project",
     "create_project",
@@ -585,7 +586,8 @@ def validate_command(
             command["arguments"],
         )
     elif command["action"] in {
-        "get_audio_channel_mapping", "recover_xml_timeline_import"
+        "get_audio_channel_mapping", "recover_xml_timeline_import",
+        "recover_subtitles_from_audio",
     }:
         from providers.resolve.background_operations import validate
 
@@ -734,7 +736,8 @@ def _validate_write_arguments(action: str, arguments: dict[str, Any]) -> None:
             )
         return
     if action in {"save_project", "export_project_backup", "prepare_timeline_review",
-                  "get_audio_channel_mapping", "recover_xml_timeline_import"}:
+                  "get_audio_channel_mapping", "recover_xml_timeline_import",
+                  "recover_subtitles_from_audio"}:
         from providers.resolve.background_operations import validate
 
         validate(action, arguments)

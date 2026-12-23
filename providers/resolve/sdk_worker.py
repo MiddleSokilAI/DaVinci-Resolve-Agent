@@ -228,6 +228,32 @@ class SDKWorker:
                     raise
                 time.sleep(0.05)
         command = bridge.validate_command(json.loads(payload))
+        if command["action"] == "recover_subtitles_from_audio":
+            from providers.resolve.subtitle_recovery import recover
+
+            with wait_operation(self.profile, self.profile.startup_timeout_seconds):
+                bridge.validate_command(command)
+                try:
+                    result = recover(
+                        self.profile, command,
+                        lambda active: self._recovery_native(active, command),
+                    )
+                except bridge.BridgeOperationError:
+                    raise
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError,
+                        IndexError, AttributeError) as exc:
+                    raise bridge.BridgeOperationError(
+                        "SUBTITLE_RECOVERY_REQUIRED",
+                        "Cannot verify the original caption evidence. Check the "
+                        "original key and retain the session journal and backup. "
+                        "No caption request was repeated.",
+                    ) from exc
+                self._finish_recovery(path, command, result)
+            return
+        if command["action"] == "create_subtitles_from_audio":
+            with wait_operation(self.profile, self.profile.startup_timeout_seconds):
+                if self._replay_write(path, command):
+                    return
         if command["action"] == "recover_xml_timeline_import":
             with wait_operation(self.profile, self.profile.startup_timeout_seconds):
                 self._recover_xml(path, command)
@@ -243,7 +269,7 @@ class SDKWorker:
                 )
 
                 recover_verified_xml_import(self.profile, command)
-                if self._replay_import(path, command):
+                if self._replay_write(path, command):
                     return
                 gate.close()
             if command["action"] == "import_media":
@@ -252,13 +278,13 @@ class SDKWorker:
                 )
                 retry = prepare_import_retry(self.profile, command)
                 if retry is None:
-                    if self._replay_import(path, command):
+                    if self._replay_write(path, command):
                         return
                     gate.close()
             self._process_command(path, command, retry)
 
-    def _replay_import(self, path: Path, command: dict[str, Any]) -> bool:
-        """Read a terminal import before readiness can launch or reopen anything."""
+    def _replay_write(self, path: Path, command: dict[str, Any]) -> bool:
+        """Read a terminal write before readiness can launch or reopen anything."""
         key = hashlib.sha256(command["idempotency_key"].encode()).hexdigest()
         owner_path = self.profile.state_directory / "sdk-write-owners" / (key + ".json")
         if not owner_path.exists() and not owner_path.is_symlink():
@@ -286,7 +312,7 @@ class SDKWorker:
         path.unlink()
         return True
 
-    def _xml_recovery_native(
+    def _recovery_native(
         self, active: dict[str, Any], command: dict[str, Any]
     ) -> Any:
         from providers.resolve.preset_channel import PresetSDKChannel
@@ -295,7 +321,7 @@ class SDKWorker:
         operation = dict(
             id=UUID(command["command_id"]).hex,
             fingerprint=bridge._request_fingerprint(command),
-            action="recover_xml_timeline_import",
+            action=command["action"],
             create_backup=False,
             allow_destructive=False,
             expires=int(time.time()) + self.profile.native_timeout_seconds,
@@ -328,10 +354,15 @@ class SDKWorker:
             result = {**existing, "native_verified": False, "historical": True}
         else:
             bundle = proof(self.profile, args["original_key"])
-            native = self._xml_recovery_native(bundle["active"], command)
+            native = self._recovery_native(bundle["active"], command)
             result = observe(native, bundle["journal"])
             if args["reconcile"]:
                 result = settle(self.profile, bundle, result)
+        self._finish_recovery(path, command, result)
+
+    def _finish_recovery(
+        self, path: Path, command: dict[str, Any], result: dict[str, Any],
+    ) -> None:
         atomic_json(
             self.directories["responses"] / path.name,
             dict(

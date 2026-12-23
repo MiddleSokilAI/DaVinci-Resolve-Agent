@@ -177,6 +177,7 @@ def augment_sdk_state(
         )
     # Partial-write reconciliation needs native per-RPC ACK exports. External
     # SDK process traces do not currently provide equivalent ownership proof.
+    state["capabilities"]["subtitle.recovery"] = transport == "lua_marker_preset"
     state["capabilities"]["timeline.xml_recovery"] = transport == "lua_marker_preset"
     studio = "studio" in str(state["product_name"]).lower()
     state["edition"] = "studio" if studio else "free"

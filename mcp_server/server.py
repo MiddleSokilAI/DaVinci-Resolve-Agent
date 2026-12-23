@@ -278,15 +278,40 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
         confirm_create: bool = False,
         timeout_seconds: float = 300,
         idempotency_key: str | None = None,
-    ) -> dict[str, Any]:
-        """Create fixed AUTO subtitles after backup and verify readback."""
-        return await asyncio.to_thread(
-            service.resolve_create_subtitles_from_audio,
-            timeline_id,
-            confirm_create=confirm_create,
-            timeout_seconds=timeout_seconds,
-            idempotency_key=idempotency_key,
-        )
+    ) -> CallToolResult:
+        """Create AUTO subtitles after backup. Keep a stable idempotency_key.
+
+        On timeout use resolve_recover_subtitles_from_audio with that key.
+        Never retry generation with a replacement key.
+        """
+        try:
+            return render_tool_result(await asyncio.to_thread(
+                service.resolve_create_subtitles_from_audio,
+                timeline_id,
+                confirm_create=confirm_create,
+                timeout_seconds=timeout_seconds,
+                idempotency_key=idempotency_key,
+            ))
+        except (CommandTimeoutError, BridgeCommandError) as error:
+            if isinstance(error, CommandTimeoutError):
+                code = "COMMAND_TIMEOUT"
+                detail = "The caption request timed out. Its native outcome is unknown."
+                key = error.idempotency_key
+                details = {"command_id": error.command_id}
+            else:
+                code = error.code
+                detail = str(error).removesuffix(" Retry is allowed.")
+                key = error.details.get("original_key")
+                details = error.details
+            evidence = {
+                "code": code, "detail": detail, "retryable": False,
+                "original_key": key or idempotency_key, "details": details,
+                "recovery_tool": "resolve_recover_subtitles_from_audio",
+            }
+            return CallToolResult(
+                content=[TextContent(type="text", text=json.dumps(evidence))],
+                structured_content=evidence, is_error=True,
+            )
 
     @server.tool(annotations=READ_ONLY_TOOL)
     async def resolve_get_workspace_snapshot(
@@ -384,6 +409,26 @@ def create_server(application: AgentApplication | None = None) -> MCPServer:
         return await background_call(
             "get_audio_channel_mapping",
             {"expected_project_id": expected_project_id, "timeline_id": timeline_id},
+            None,
+            timeout_seconds,
+        )
+
+    @server.tool(annotations=WRITE_TOOL)
+    async def resolve_recover_subtitles_from_audio(
+        original_key: str,
+        reconcile: bool = False,
+        timeout_seconds: float = 120,
+    ) -> CallToolResult:
+        """Inspect a managed Lua auto-caption failure without repeating it.
+
+        Use the original idempotency key (command UUID if generated). After
+        inspection, reconcile=true retires only the proven terminal attempt.
+        No bootstrap, selection, generation, save, or desktop interaction.
+        An exited process does not prove that captions were saved.
+        """
+        return await background_call(
+            "recover_subtitles_from_audio",
+            {"original_key": original_key, "reconcile": reconcile},
             None,
             timeout_seconds,
         )

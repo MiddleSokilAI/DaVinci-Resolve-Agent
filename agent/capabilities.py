@@ -37,6 +37,8 @@ WORKFLOWS = (
     Workflow("render_queue_observation", ("resolve_get_render_queue",
              "resolve_verify_native_render_output"),
              python_capabilities=("render.queue",), writes=False),
+    Workflow("subtitle_recovery", ("resolve_recover_subtitles_from_audio",),
+             python_capabilities=("subtitle.recovery",)),
     Workflow("xml_import_recovery", ("resolve_inspect_xml_timeline_import",
                                      "resolve_recover_xml_timeline_import"),
              python_capabilities=("timeline.xml_recovery",)),

@@ -192,6 +192,9 @@ class FilesystemCommandClient:
                 audit_record.mark_timeout()
             raise
         except BridgeCommandError as error:
+            if action == "create_subtitles_from_audio":
+                error.details["original_key"] = stable_key
+                error.details.setdefault("command_id", command_id)
             try:
                 audit_record.mark_error(
                     error.code,

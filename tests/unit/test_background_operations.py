@@ -202,7 +202,8 @@ def test_mcp_utilities_expose_fixed_arguments_and_structured_errors() -> None:
 
 
 @pytest.mark.parametrize(
-    "action", ["recover_xml_timeline_import", "get_audio_channel_mapping"]
+    "action", ["recover_xml_timeline_import", "get_audio_channel_mapping",
+               "recover_subtitles_from_audio"]
 )
 def test_actual_lua_read_scopes_cannot_save_export_or_remap_audio(
     tmp_path: Path,

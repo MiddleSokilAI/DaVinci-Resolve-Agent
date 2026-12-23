@@ -122,7 +122,7 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(
         worker,
-        "_xml_recovery_native",
+        "_recovery_native",
         lambda active, command: RemoteSDK(ReadOnlyChannel(native)).root(),
     )
     return worker, native, active, owner_path, journal_path, trace_path
@@ -386,6 +386,8 @@ def test_actual_mcp_facade_reconciles_without_readiness_or_native_writes(
     "action,expired,allowed",
     [
         ("recover_xml_timeline_import", True, True),
+        ("recover_subtitles_from_audio", True, True),
+        ("create_subtitles_from_audio", True, False),
         ("recover_xml_timeline_import", False, False),
         ("import_xml_timeline", True, False),
         ("unknown", True, False),

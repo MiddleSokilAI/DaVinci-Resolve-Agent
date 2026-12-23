@@ -51,6 +51,7 @@ def test_installed_mcp_server_supports_stdio_handshake() -> None:
         "resolve_import_xml_timeline",
         "resolve_inspect_xml_timeline_import",
         "resolve_recover_xml_timeline_import",
+        "resolve_recover_subtitles_from_audio",
         "resolve_save_project",
         "resolve_export_project_backup",
         "resolve_prepare_timeline_review",

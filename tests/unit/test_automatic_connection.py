@@ -232,7 +232,7 @@ def test_catalogue_and_unverified_capabilities_do_not_bootstrap(
 
     async def scenario() -> None:
         tools = await server.list_tools()
-        assert len(tools) == len({tool.name for tool in tools}) == 167
+        assert len(tools) == len({tool.name for tool in tools}) == 168
         opener = next(
             tool for tool in tools if tool.name == "resolve_free_open_project"
         )

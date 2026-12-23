@@ -1577,6 +1577,7 @@ def test_mcp_exposes_fixed_m5_tool_surface() -> None:
         "resolve_import_xml_timeline",
         "resolve_inspect_xml_timeline_import",
         "resolve_recover_xml_timeline_import",
+        "resolve_recover_subtitles_from_audio",
         "resolve_save_project",
         "resolve_export_project_backup",
         "resolve_prepare_timeline_review",

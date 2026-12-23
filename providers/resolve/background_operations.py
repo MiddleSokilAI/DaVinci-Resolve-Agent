@@ -9,14 +9,15 @@ from bridges.resolve import ResolveBridge as bridge
 from providers.resolve.xml_timeline import audio_mapping, fail
 
 WRITES = {"save_project", "export_project_backup", "prepare_timeline_review"}
-READS = {"get_audio_channel_mapping", "recover_xml_timeline_import"}
+RECOVERIES = {"recover_xml_timeline_import", "recover_subtitles_from_audio"}
+READS = {"get_audio_channel_mapping", *RECOVERIES}
 
 
 def validate(action: str, args: dict[str, Any]) -> None:
     required = {"expected_project_id"}
     if action in {"prepare_timeline_review", "get_audio_channel_mapping"}:
         required.add("timeline_id")
-    if action == "recover_xml_timeline_import":
+    if action in RECOVERIES:
         required = {"original_key", "reconcile"}
     if set(args) != required:
         raise ValueError("Background operation requires exact identity fields.")

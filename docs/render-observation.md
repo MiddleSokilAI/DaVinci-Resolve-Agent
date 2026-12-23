@@ -103,7 +103,7 @@ The code and the client catalogue are separate verification boundaries:
 4. Reconnect only the affected MCP client using its supported reload mechanism.
    Do not restart a shared desktop client during another chat's render. If the
    client cannot reload safely, retain the catalogue mismatch as unresolved.
-5. Inspect `tools/list` in the actual consuming chat. This change provides 167
+5. Inspect `tools/list` in the actual consuming chat. The automatic backend provides 168
    tools, including recovery and both render observation tools. A package
    provenance record or a separate stdio test alone is not current-chat proof.
 6. Perform read-only native smoke checks with exact project/timeline IDs, then
